@@ -1,3 +1,5 @@
+import socket
+
 import pytest
 
 from pusula.schema import Example, Question
@@ -62,3 +64,11 @@ def tiny_engine(tokenizer):
     encoder = transformers.ModernBertModel(cfg)
     model = PusulaModel(encoder).eval()
     return DecisionEngine(model, tokenizer, max_length=128, device=torch.device("cpu"))
+
+
+@pytest.fixture
+def free_port():
+    """A free local port from the OS: fixed ports can be taken or blocked on a shared host, and gloo then waits 30 min."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]

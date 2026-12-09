@@ -1,6 +1,7 @@
 """Validation spread over the training processes gives the same numbers as one process (12 Nov 2026)."""
 import json
 import random
+from datetime import timedelta
 
 import pytest
 
@@ -33,7 +34,8 @@ def _items() -> list[Item]:
 
 
 def _worker(rank: int, world: int, port: int, out: str) -> None:
-    dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=world)
+    dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=world,
+                            timeout=timedelta(seconds=60))  # fail fast: a blocked port must not hang the suite
     preds = []
     m = evaluate(_Decider(), _items(), 64, rank, world, dist, preds)
     with open(f"{out}.{rank}", "w") as f:
@@ -41,14 +43,14 @@ def _worker(rank: int, world: int, port: int, out: str) -> None:
     dist.destroy_process_group()
 
 
-@pytest.mark.parametrize("world,port", [(3, 29681), (4, 29682)])
-def test_spread_validation_matches_one_process(tmp_path, world, port):
+@pytest.mark.parametrize("world", [3, 4])
+def test_spread_validation_matches_one_process(tmp_path, world, free_port):
     preds = []
     one = evaluate(_Decider(), _items(), 64, preds=preds)
     assert one == evaluate(_Decider(), _items(), 64)  # asking for predictions changes no number
     one["preds"] = preds
     out = str(tmp_path / "r")
-    mp.spawn(_worker, args=(world, port, out), nprocs=world, join=True)
+    mp.spawn(_worker, args=(world, free_port, out), nprocs=world, join=True)
     rows = [json.load(open(f"{out}.{r}")) for r in range(world)]
     assert one["n"] == 57 and [r["item"] for r in preds] == list(range(57))
     assert all(r == one for r in rows)
