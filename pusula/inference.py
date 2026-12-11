@@ -66,6 +66,28 @@ def split_text(text: str, window_chars: int, overlap_chars: int = 0) -> list[str
     return parts
 
 
+def _builtin_calibration(calibration: Optional[Mapping[str, Any]]) -> dict[str, tuple[Question, list[float]]]:
+    """Per-option log-prob biases (pusula.calibrate format) for the built-in universal questions. An entry is kept only
+    when its option count fits; it is applied only when a request asks exactly that question, never to a custom
+    question that happens to share its name."""
+    out: dict[str, tuple[Question, list[float]]] = {}
+    if calibration:
+        universal = load_taxonomy().universal
+        for name, c in calibration.get("questions", {}).items():
+            q = universal.get(name)
+            if q is not None and len(q.option_keys()) == c["options"]:
+                out[name] = (q, list(c["bias"]))
+    return out
+
+
+def _read_calibration(model_dir: str) -> Optional[dict]:
+    path = os.path.join(model_dir, "calibration.json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def _finding(answer: Mapping[str, Any]) -> float:
     """How far an answer is from the neutral one: P(true) for noul, the expected level for score, and one minus the
     probability of the first option (for example ``guvenli``) for choice."""
@@ -173,15 +195,8 @@ class D3Engine(BaseEngine):
         self.custom_base = custom_base
         self._builtin: Optional[tuple[set[str], list[Question]]] = None
         self._base_templates: Optional[list[Question]] = None
-        # per-option log-prob biases for the built-in universal questions (pusula.calibrate); applied only when
-        # a request asks exactly that question, never to a custom question that happens to share its name
-        self._calibration: dict[str, tuple[Question, list[float]]] = {}
-        if calibration:
-            universal = load_taxonomy().universal
-            for name, c in calibration.get("questions", {}).items():
-                q = universal.get(name)
-                if q is not None and len(q.option_keys()) == c["options"]:
-                    self._calibration[name] = (q, list(c["bias"]))
+        # per-option log-prob biases for the built-in universal questions (pusula.calibrate)
+        self._calibration = _builtin_calibration(calibration)
 
     # Built-in templates that own_base also sends to the base model (user decision, 31 Oct 2026). eksik_bilgi was not
     # in the v1.0 training; on the missing-information exam set the base model scored 98.0 and the v2.0 adapter 88.9
@@ -209,11 +224,7 @@ class D3Engine(BaseEngine):
         adapter = os.path.expanduser(adapter) if adapter else None
         decider = D3Decider.load(base, adapter=adapter, device=device, load_in_4bit=load_in_4bit)
         decider.backbone.eval()
-        calib_file = os.path.join(adapter or base, "calibration.json")
-        calibration = None
-        if os.path.isfile(calib_file):
-            with open(calib_file, encoding="utf-8") as f:
-                calibration = json.load(f)
+        calibration = _read_calibration(adapter or base)
         engine = cls(decider, calibration=calibration, own_base=bool(own_base and adapter), custom_base=custom_base)
         if adapter is None:
             engine.model_name = "d3-base"
@@ -298,8 +309,13 @@ class D3Engine(BaseEngine):
 class DecisionEngine(BaseEngine):
     """Pusula Nano, small and fast: a TabiBERT cross-encoder distilled from the Turkish decision data."""
     def __init__(self, model: PusulaModel, tokenizer, max_length: int = 1024,
-                 device: Optional[torch.device] = None, max_pairs_per_pass: int = 256):
+                 device: Optional[torch.device] = None, max_pairs_per_pass: int = 256,
+                 calibration: Optional[Mapping[str, Any]] = None):
         self.model = model
+        # per-option biases for the built-in universal questions (calibration.json next to the model). Nano adds them
+        # to the raw option logits before the temperature, so the answer is exactly the thresholded one: Nano 2.1's
+        # eksik_bilgi threshold P(true) > 0.888 was chosen on the untempered softmax (11 Dec 2026).
+        self._calibration = _builtin_calibration(calibration)
         self.enc = PairEncoder(tokenizer, max_length=max_length)
         self.device = device or next(model.parameters()).device
         self.max_pairs = max_pairs_per_pass
@@ -317,8 +333,10 @@ class DecisionEngine(BaseEngine):
         dev = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
         if dtype is None and dev.type == "cuda":
             dtype = torch.bfloat16
-        model, tokenizer, cfg = PusulaModel.load(os.path.expanduser(path), device=dev, dtype=dtype)
-        return cls(model, tokenizer, max_length=int(cfg.get("max_length", 1024)), device=dev)
+        path = os.path.expanduser(path)
+        model, tokenizer, cfg = PusulaModel.load(path, device=dev, dtype=dtype)
+        return cls(model, tokenizer, max_length=int(cfg.get("max_length", 1024)), device=dev,
+                   calibration=_read_calibration(path))
 
     @property
     def model_name(self) -> str:
@@ -356,6 +374,10 @@ class DecisionEngine(BaseEngine):
         results: list[dict[str, dict[str, Any]]] = [{} for _ in parsed]
         for r, name, q, start, n in spans:
             t = self.model.temperature.get(q.type, 1.0)
-            probs = torch.softmax(logits[start:start + n] / t, dim=-1).tolist()
+            lg = logits[start:start + n]
+            c = self._calibration.get(name)
+            if c and c[0] == q:
+                lg = lg + torch.tensor(c[1], dtype=lg.dtype)
+            probs = torch.softmax(lg / t, dim=-1).tolist()
             results[r][name] = answer_from_probs(q, probs)
         return results
