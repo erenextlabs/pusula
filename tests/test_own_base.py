@@ -135,7 +135,7 @@ def test_templates_mode_keeps_own_questions_on_adapter():
 
 
 @pytest.mark.parametrize("mode,own,custom", [("1", True, True), ("templates", True, False), ("0", False, True), (" Templates ", True, False),
-                                              (None, True, False)])   # unset: v2.1 default, own questions keep the adapter
+                                              (None, False, True)])   # unset: v2.1 default "0", the adapter answers everything
 def test_load_reads_own_base_mode(monkeypatch, mode, own, custom):
     import pusula.d3model as d3m
 
@@ -149,6 +149,23 @@ def test_load_reads_own_base_mode(monkeypatch, mode, own, custom):
         monkeypatch.setenv("PUSULA_OWN_BASE", mode)
     eng = D3Engine.load("/nonexistent/base", adapter="/nonexistent/adapter")
     assert (eng.own_base, eng.custom_base) == (own, custom)
+
+
+def test_default_load_answers_eksik_bilgi_with_adapter(monkeypatch):
+    """v2.1 default (PUSULA_OWN_BASE unset): eksik_bilgi by name and under another name stays on the adapter."""
+    import pusula.d3model as d3m
+
+    class Dec(RecordingDecider):
+        backbone = type("B", (), {"eval": lambda self: None})()
+
+    dec = Dec()
+    monkeypatch.setattr(d3m.D3Decider, "load", classmethod(lambda cls, *a, **k: dec))
+    monkeypatch.delenv("PUSULA_OWN_BASE", raising=False)
+    eng = D3Engine.load("/nonexistent/base", adapter="/nonexistent/adapter")
+    eb = load_taxonomy().universal["eksik_bilgi"]
+    res = eng.decide_many([("Siparişim ne zaman gelir?", {"eksik_bilgi": eb, "netlik": eb})])[0]
+    assert {f for f, _ in dec.calls} == {False} and sum(n for _, n in dec.calls) == 2
+    assert res["eksik_bilgi"]["noul"] > 0.5 and res["netlik"]["noul"] > 0.5   # adapter pass (base would pick the first option)
 
 
 def test_load_rejects_unknown_own_base_mode(monkeypatch):

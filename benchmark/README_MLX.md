@@ -3,7 +3,8 @@
 `pusula.mlx_d3` runs Decision 3.0 (`vllm-sr/d3`) and the Pusula adapter on an Apple silicon Mac with
 [MLX](https://github.com/ml-explore/mlx), without a GPU server. It converts the base d3 model to 4, 6 or 8 bits
 once and applies the Pusula adapter at run time. The same converted model answers with the adapter on (Pusula) or
-off (base Decision 3.0), so the `own_base` routing of the published setup is kept.
+off (base Decision 3.0), so the `own_base` routing of the published setup is kept. The results below use the
+Pusula 2.0 adapter (on base d3).
 
 ## MLX results (4, 6 and 8-bit)
 
@@ -42,8 +43,8 @@ Accuracy per question type (base Decision 3.0 / Pusula):
 - One question type differs at 4-bit: Pusula `insana_devret` is 84.78 at 4-bit and 83.77 at 8-bit (exact McNemar
   p 0.0005); 6-bit and 8-bit are within 0.1 points of GPU BF16 there.
 - Per-question agreement with GPU BF16 has not been measured yet.
-- Pusula answers every question with the adapter on, which is the v2.1 default (`PUSULA_OWN_BASE=templates`; the
-  benchmark has no `eksik_bilgi` question). With the v2.0 setting (`ozel_soru` answered by base Decision 3.0, as
+- Pusula answers every question with the adapter on, which is the v2.1 default (`PUSULA_OWN_BASE=0`; the
+  benchmark has no `eksik_bilgi` question, so `templates` gives the same result). With the v2.0 setting (`ozel_soru` answered by base Decision 3.0, as
   in the published 92.0) the macro accuracy is 92.12 at 4-bit, 92.06 at 6-bit and 92.02 at 8-bit.
 - Speed on the M3 Max, base Decision 3.0: 172 (4-bit), 162 (6-bit) and 161 (8-bit) prompt tokens/s. A full run
   takes about 14 hours for base Decision 3.0 and about 16 hours for Pusula at 4 and 6-bit.
@@ -115,9 +116,10 @@ Useful options of `eval`:
 | `--cache-gb` | MLX buffer cache limit (default 2 GB); without it, peak memory grows to about 30 GB at 4-bit |
 | `--causal` | debugging only: causal attention everywhere, which is not how d3 runs |
 
-The `own_base` routing (`PUSULA_OWN_BASE`), built from the two runs without loading a model. The default follows
-the v2.1 default `templates`: only the `eksik_bilgi` template is answered by base Decision 3.0, own questions keep
-the adapter. As on the GPU, a question is recognized as the `eksik_bilgi` template by name or by content: `eval`
+`combine` builds the `own_base` routing (`PUSULA_OWN_BASE=templates` or `1`) from the two runs without loading a
+model. By default it computes the `templates` setting: only the `eksik_bilgi` template is answered by base Decision
+3.0, own questions keep the adapter. The v2.1 default `0` answers every question with the adapter and needs no
+`combine`: the Pusula run alone is the result. As on the GPU, a question is recognized as the `eksik_bilgi` template by name or by content: `eval`
 marks each row (`base_template`) and `combine` uses the mark. The benchmark has no `eksik_bilgi` question, so on the
 benchmark this equals the Pusula run.
 `--base-questions ozel_soru eksik_bilgi` gives the v2.0 default (`1`, own questions on base Decision 3.0), which the

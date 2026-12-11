@@ -192,15 +192,16 @@ class D3Engine(BaseEngine):
     def load(cls, base: str, adapter: Optional[str] = None, device: str = "cuda:0",
              load_in_4bit: Optional[bool] = None, own_base: Optional[bool] = None) -> "D3Engine":
         """`load_in_4bit=None` picks BF16 when the weights fit the GPU, else 4-bit (PUSULA_D3_4BIT overrides).
-        `own_base=None` reads PUSULA_OWN_BASE: "templates" (default since v2.1) only the BASE_TEMPLATES are answered by the
-        base model and own questions keep the adapter; "1" (the v2.0 default) own questions and the BASE_TEMPLATES go to the
-        base model; "0" the adapter answers everything. A bool `own_base` keeps the "1" / "0" meaning."""
+        `own_base=None` reads PUSULA_OWN_BASE: "0" (default since v2.1) the adapter answers everything; "templates" only the
+        BASE_TEMPLATES are answered by the base model and own questions keep the adapter; "1" (the v2.0 default) own
+        questions and the BASE_TEMPLATES go to the base model. A bool `own_base` keeps the "1" / "0" meaning."""
         from .d3model import D3Decider
 
         custom_base = True
         if own_base is None:   # read before the weights load, so a wrong value fails at once
-            # v2.1 default "templates": own questions on the adapter (user decision, 12 Nov 2026); v2.0 used "1" (31 Oct 2026)
-            mode = os.environ.get("PUSULA_OWN_BASE", "templates").strip().lower()
+            # v2.1 default "0": the v2.1 adapter answers eksik_bilgi better than base d3-ultra on all 7 evaluation sets that
+            # ask it (user decision, 11 Dec 2026); before that "templates" (12 Nov 2026); v2.0 used "1" (31 Oct 2026)
+            mode = os.environ.get("PUSULA_OWN_BASE", "0").strip().lower()
             if mode not in OWN_BASE_MODES:
                 raise ValueError(f"PUSULA_OWN_BASE must be one of {', '.join(OWN_BASE_MODES)}, not {mode!r}")
             own_base, custom_base = mode != "0", mode != "templates"

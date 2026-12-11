@@ -35,7 +35,7 @@ COPY_FILES = ("tokenizer.json", "tokenizer_config.json", "vocab.json", "merges.t
 # a converted directory is complete only with all of these (and at least one model*.safetensors)
 REQUIRED_FILES = ("config.json", "tokenizer.json", "tokenizer_config.json", "decision_config.json",
                   "readout.safetensors", "LICENSE", "NOTICE")
-# own_base routing of v2.1 (PUSULA_OWN_BASE=templates): the questions inference.D3Engine.BASE_TEMPLATES sends to base
+# own_base routing of PUSULA_OWN_BASE=templates: the questions inference.D3Engine.BASE_TEMPLATES sends to base
 # d3, recognized by name or by content. Kept here because pusula.inference imports torch; a test checks both match.
 BASE_TEMPLATES = ("eksik_bilgi",)
 _ADAPTER_KEY = re.compile(r"^(?:base_model\.model\.)?(?:model\.)?language_model\.(layers\.\d+\..+)\.lora_([AB])\.weight$")
@@ -366,8 +366,9 @@ def combine_own_base(adapter_rows: dict[int, dict], base_rows: dict[int, dict],
     """The own_base setup from two runs: the questions in `base_questions`, and every question `eval` marked as a
     BASE_TEMPLATES template by content (`base_template` in its row, the rule of inference.D3Engine._use_base), are
     answered by base d3 (adapter off), every other question by the adapter. Valid because the adapter switched off is exactly base d3 (checked with
-    `eval --base`, see benchmark/README_MLX.md). The default follows PUSULA_OWN_BASE=templates, the v2.1 default
-    (inference.D3Engine._use_base): only the eksik_bilgi template goes to base d3. The v2.0 default ("1") also sends
+    `eval --base`, see benchmark/README_MLX.md). The default follows PUSULA_OWN_BASE=templates
+    (inference.D3Engine._use_base): only the eksik_bilgi template goes to base d3; the v2.1 default "0" needs no
+    combine, the adapter run is the result. The v2.0 default ("1") also sends
     own questions there; on the benchmark that is `ozel_soru`, so it is ("ozel_soru", "eksik_bilgi")."""
     _same_items(adapter_rows, base_rows)
     return {i: (base_rows[i] if r["name"] in base_questions or r.get("base_template") else r)
@@ -647,12 +648,13 @@ def main(argv=None) -> None:
     e.add_argument("--token-budget", type=int, default=4096, help="padded tokens per forward pass")
     e.add_argument("--cache-gb", type=float, default=2.0, help="MLX buffer cache limit in GB (lower = less memory)")
     e.add_argument("--causal", action="store_true", help="debugging: causal full attention (not how d3 runs)")
-    m = sub.add_parser("combine", help="the own_base setup from an adapter run and a base run (no model)")
+    m = sub.add_parser("combine", help="the own_base setup (PUSULA_OWN_BASE=templates or 1) from an adapter run and a base run "
+                                       "(no model); the v2.1 default 0 needs no combine")
     m.add_argument("--adapter-preds", required=True, help=".preds.jsonl of the run with the adapter on")
     m.add_argument("--base-preds", required=True, help=".preds.jsonl of the base d3 run")
     m.add_argument("--base-questions", nargs="+", default=["eksik_bilgi"],
-                   help="question types answered by base d3 (default: eksik_bilgi, as PUSULA_OWN_BASE=templates in "
-                        "v2.1; the v2.0 default and the published 92.0 used ozel_soru eksik_bilgi)")
+                   help="question types answered by base d3 (default: eksik_bilgi, as PUSULA_OWN_BASE=templates; "
+                        "the v2.0 default 1 and the published 92.0 used ozel_soru eksik_bilgi)")
     m.add_argument("--out", required=True, help="report .json; the predictions go next to it as .preds.jsonl")
     k = sub.add_parser("compare", help="paired comparison of two runs on the same questions (markdown table)")
     k.add_argument("a", help=".preds.jsonl of run A (reference)")
