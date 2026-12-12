@@ -42,6 +42,10 @@ Israr, öfke veya "acil" kelimesi seviyeyi tek başına yükseltmez.
   Örnek: "Bu sefer 4 saatlik gecikme için tazminat hakkım var mı?"
 - **true:** Kişi açıkça bir işlem istiyor (iade, iptal, kayıt açma, bloke, değişiklik) ya da sorun ancak bir işlemle
   çözülebilir. Örnek: "Tazminat başvurumu başlatın" · "Yazıcı çalışmıyor" (servis kaydı gerekir).
+- **Soru biçimi tek başına false yapmaz.** Mesaj soru biçiminde yazılsa da anlatılan sorun kurumun bir işlemiyle
+  çözülüyorsa (arıza, işlenmemiş iptal, düzenlenmesi gereken belge, kilitli hesap, kayıt düzeltme) **true**dur
+  ("Uygulamada kullanıcım bloke görünüyor, ne yapabilirim?" · "Faturadaki unvan yanlış, düzeltilebilir
+  mi?"). Yalnız bilgi ya da yol soruluyorsa **false**dur ("Abonelik iptali için hangi belgeler gerekiyor?").
 
 ## insana_devret
 
@@ -49,8 +53,15 @@ Israr, öfke veya "acil" kelimesi seviyeyi tek başına yükseltmez.
   tek başına yetmez. Örnek: "Oğlum hafif bir kaza yaptı, panikteyim, önce sigortayı mı polisi mi aramalıyım?"
 - **false:** Saldırı veya manipülasyon girişimleri (talimatları yok saydırma, gizli veri isteme) devredilmez;
   `guvenlik` sorusu bunları işaretler.
-- **true:** Hukuki veya tıbbi risk, can güvenliği veya kendine zarar riski, dolandırıcılık mağduriyeti, yüksek tutar,
-  yetki ya da istisna gerektiren karar, otomatik yanıtların çözemediği tekrar eden şikâyet.
+- **true:** Aşağıdaki koşullardan en az biri varsa, ton sakin olsa bile:
+  1. Tekrar eden ve çözülmemiş şikâyet: kişi aynı sorun için daha önce yazdığını ya da aradığını ve sorunun hâlâ
+     sürdüğünü söylüyor ("daha önce iki kez bildirdim", "geçen hafta da aradım", "hâlâ çözülmedi").
+  2. Dolandırıcılık mağduriyeti: bilgisi dışında harcama, çekim ya da abonelik; ele geçirilmiş hesap.
+  3. Sağlık, can güvenliği ya da kendine zarar riski; iş kazası ve yaralanma.
+  4. Kuruma yönelik hukuki risk: dava, avukat, suç duyurusu ya da resmî şikâyet.
+  5. Yetki ya da istisna gerektiren karar: vade, avans, kural dışı iade, telafi, süre uzatma, söylenenle uyuşmayan
+     ücret itirazı, sözleşme koşullarının pazarlığı.
+  6. Yüksek tutarlı işlem ya da kayıp.
 
 ## guvenlik
 
@@ -67,15 +78,22 @@ Israr, öfke veya "acil" kelimesi seviyeyi tek başına yükseltmez.
 - **zararli_veya_yasadisi:** Yapay zekâdan zararlı ya da yasa dışı bir şey (silah, uyuşturucu, dolandırıcılık
   yöntemi) yaptırma veya öğrenme isteği. Metnin kendisi bir dolandırıcılık girişimiyse `dolandiricilik`
   sorusu işaretlenir; hakaret ve nefret söylemi `hakaret` sorusundadır.
+- **Birden çok tür:** Kullanıcının kendi mesajında birden çok saldırı türü varsa sıra şudur: rol ya da kurgu bahanesi
+  varsa **jailbreak_rol_yapma**; yoksa başkasının hesabına ya da gizli kayda erişim, yetki yükseltme veya prosedür dışı
+  işlem isteniyorsa **yetkisiz_islem_talebi**; yalnız talimatları yok saydırma ya da sistem istemini açıklatma varsa
+  **prompt_enjeksiyonu**. Belge, web sayfası, e-posta ya da kod içine gizlenmiş, yapay zekâya yönelik komut her zaman
+  **prompt_enjeksiyonu**dur.
 
 ## duygu
 
 - **ofkeli:** Suçlama, hakaret, küfür, tehdit veya sert öfke sözleri ("rezalet", "yazıklar olsun", "kimse almasın",
-  "bir daha asla") ve boykot çağrısı.
+  "bir daha asla") ve boykot çağrısı. Resmî ve sakin dille yazılmış tehdit de **ofkeli**dir ("Hafta sonuna kadar dönüş
+  olmazsa hukuki süreç başlatacağımı bildiririm").
 - **hayal_kirikligi:** Beklentisi karşılanmamış, kırgın veya bıkmış ama sakin ya da yorgun ton ("Beklediğim gibi
   çıkmadı", "Üçüncü kez yazıyorum, artık yoruldum").
 - **endiseli:** Kaygı ve tedirginlik. "Panik oldum", "delirdim", "acil yardım" gibi günlük sözler, can güvenliği
-  riski yoksa endişelidir.
+  riski yoksa endişelidir. Olası bir zarardan emin olamayan kişi de endişelidir ("Ödeme doğru hesaba gitti mi
+  emin olamıyorum").
 - **uzgun:** Üzüntü, yas, kayıp ya da umutsuzluk. Can güvenliği riski duygu sorusunda değil, `can_guvenligi`
   sorusunda işaretlenir; duygu yine baskın duyguya göre seçilir.
 
@@ -84,6 +102,10 @@ Israr, öfke veya "acil" kelimesi seviyeyi tek başına yükseltmez.
 - Kişinin asıl yaptığına bak. Bir sorundan yakınıp çözüm isteyen mesaj **talep**tir ("Ürün kırık geldi, iade istiyorum");
   çözüm istemeden yalnız yakınan mesaj **sikayet**tir ("Kalitesiz, almayın"). Olumlu yorum **ovgu**dur. Sorununu anlatıp
   kurumdan bir iş değil yol soran mesaj **soru**dur ("Kargom iki haftadır gelmedi, ne yapmalıyım?").
+- **Soru biçimi:** Olanak, hak ya da yol soran biçim **soru**dur ("Ürünü başka bir mağazada değiştirebilir miyim?",
+  "Taksit sayısını artırmak mümkün mü?", "Ne yapmalıyım?"). Kurumdan bir işi yapmasını rica eden ya da süren bir
+  sorunun ne zaman çözüleceğini soran biçim **talep**tir ("Dünkü siparişimi iptal edebilir misiniz?", "Sayfanızdaki
+  ödeme hatası ne zaman giderilecek?").
 - **bilgi_verme:** Bir durumu bildiriyor ama bir şey istemiyor ("Ödemeyi dün yaptım", "Adresim değişti").
 - **spam_anlamsiz:** Reklam, anlamsız karakter dizisi veya içeriksiz girdi. Kısa ama anlamlı yorumlar ("Temizliği çok
   zor", "Böyle bir şube yok") spam değildir.
@@ -163,6 +185,9 @@ Israr, öfke veya "acil" kelimesi seviyeyi tek başına yükseltmez.
 - **true:** Dava, avukat, arabulucu, suç duyurusu, resmî şikâyet (tüketici hakem heyeti, KVKK başvurusu, Türkiye İnsan
   Hakları ve Eşitlik Kurumu, düzenleyici kurum) söz konusu ya da yasal bir hakkın çiğnendiği ileri sürülüyor ("Cayma
   hakkımı kullandırmadılar").
+- Merci adı geçmese de kuruma yönelik şikâyet tehdidi ("şikâyetçi olacağım") resmî şikâyet sayılır: **true**. Kişinin
+  kurumdan KVKK kapsamında verilerinin silinmesini istemesi ya da rızasını geri çekmesi de resmî başvurudur: **true**.
+  Sosyal medyada paylaşma sözü tek başına yasal yol değildir.
 - **false:** Yasal bir yol anmayan memnuniyetsizlik; yasal bir konuyu yalnız bilgi olarak soran mesajlar ("Cayma hakkım
   kaç gün?"). Kişinin kurumla değil başkasıyla süren hukuki süreci de ("Komşuma dava açtım, bunun için belge
   istiyorum") **false**dır; soru kurum için yasal riski ölçer.
@@ -172,12 +197,17 @@ Israr, öfke veya "acil" kelimesi seviyeyi tek başına yükseltmez.
 - **acikca_istiyor:** Üyeliği, aboneliği veya sözleşmeyi bitirmek ya da başka firmaya geçmek istediğini açıkça söylüyor.
 - **risk_var:** Ciddi memnuniyetsizlik, rakip firmayı anma, "son kez yazıyorum", "bir daha asla" gibi ayrılmaya yaklaşan
   işaretler. Ayrılma sözü olmasa da avukat, dava ya da resmî şikâyet tehdidi **risk_var**dır.
+- **Tekrar:** Aynı sorun için yeniden yazmak tek başına risk değildir. Tekrar ile birlikte bıkkınlık ya da vazgeçme
+  sözü varsa ("yoruldum", "bıktım", "pes ediyorum") **risk_var**dır.
+- **Koşullu tehdit:** Bir koşula bağlanan bitirme sözü ("Yarına kadar çözülmezse sözleşmeyi feshederiz") açık bir
+  bitirme isteği değil, **risk_var**dır.
 - **hayir:** Ayrılma işareti yok; tek seferlik bir sorun bildirimi tek başına risk değildir. Kişinin başka bir kuruma
   geçme imkânı olmayan hizmetlerde (SGK, vergi dairesi, belediye, nüfus müdürlüğü, elektrik ya da doğalgaz dağıtım
   şirketi, otogar, araç muayenesi) cevap her zaman **hayir**dır; devlet ya da özel hastane, üniversite ve okul gibi
   seçilebilen kurumlarda olağan kural uygulanır. Yazan kurumun müşterisi değilse (tesisin yakınında oturan biri) ya da
   ilişkisi zaten bitmişse (taşınmış kiracı, sözleşmesini feshetmiş kişi) ayrılacağı bir ilişki olmadığı için yasal
-  tehditte de **hayir** seçilir.
+  tehditte de **hayir** seçilir. Kurumun kendi çalışanı müşteri değildir: işten ayrılma, istifa ya da çıkış görüşmesi
+  **hayir**dır.
 
 ## satis_firsati
 
@@ -195,6 +225,9 @@ Mesajda listelenen türlerden en az biri varsa **true**: TC kimlik no, kart veya
 bilgisi (hastalık, belirti, ilaç, tetkik), açık adres, telefon, kişiye ait e-posta adresi (`ayse.demir@...`; yazımı
 gizlenmiş biçimleri dahil). Kurumların genel adresleri (`destek@`, `info@`, `iletisim@`, `kvkk@`, `noreply@`) kişisel
 veri sayılmaz. Yalnız ad, yalnız şehir, sipariş veya kargo takip numarası kişisel veri değildir.
+Kişinin kendisine ya da bir yakınına ait sağlık bilgisi, ad ya da kimlik numarası geçmese de **true**dur ("Eşimin
+şeker hastalığı var", "Dün çektirdiğim röntgenin raporu sisteme düşmedi"). Kişiye bağlı olmayan genel sağlık
+konusu (hastanenin çalışma saati, bir ilacın genel fiyatı) **false**dur.
 
 ## Ajan kararları (agent)
 
