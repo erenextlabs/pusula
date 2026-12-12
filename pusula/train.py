@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import shutil
 import time
@@ -118,6 +119,19 @@ def forward_batch(model: PusulaModel, enc: PairEncoder, data: Encoded, batch, de
     return logits, counts
 
 
+def anchor_loss(logits, t_logits, batch, weight: float, free: frozenset, free_weight: float):
+    """Drift guard (Nano 2.2, 12 Dec 2026): KL(anchor model || student) per row, weighted by question: `free` questions (the
+    target of the run) get `free_weight`, every other question `weight`. Averaged over all rows of the batch, like the CE term.
+    Padded options carry NEG in both logit rows, so their probability is about 0 and they add nothing."""
+    w = torch.tensor([free_weight if it.name in free else weight for it, _, _, _ in batch], device=logits.device, dtype=torch.float32)
+    if not bool((w > 0).any()):
+        return logits.new_zeros(()), 0.0
+    log_q = F.log_softmax(logits.float(), dim=-1)
+    log_p = F.log_softmax(t_logits.float(), dim=-1)
+    kl = (log_p.exp() * (log_p - log_q)).sum(-1)
+    return (w * kl).sum() / len(batch), float(kl.detach()[w > 0].mean())
+
+
 def batch_loss(logits, batch, alpha: float, device):
     labels = torch.tensor([lab for _, _, lab, _ in batch], device=device)
     ce = F.cross_entropy(logits, labels)
@@ -217,6 +231,14 @@ def train(args) -> None:
         args.token_budget = 65536 if device.type == "cuda" else 2048
     train_examples = read_examples(Path(args.data) / "train.jsonl")
     check_floors(train_examples, getattr(args, "min_risky", "") or "")  # before any model loads
+    for k in ("anchor_weight", "anchor_free_weight"):  # drift guard: no silent run without it (Codex nano23)
+        v = getattr(args, k, 0.0) or 0.0
+        if not math.isfinite(v) or v < 0:
+            raise SystemExit(f"--{k.replace('_', '-')} must be a finite number >= 0, got {v}")
+        if v > 0 and not getattr(args, "anchor", None):
+            raise SystemExit(f"--{k.replace('_', '-')} {v} needs --anchor")
+    if getattr(args, "anchor", None) and not Path(args.anchor).is_dir():
+        raise SystemExit(f"--anchor {args.anchor}: not a directory")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -255,6 +277,15 @@ def train(args) -> None:
         total = min(total, total_steps)
     sched = get_linear_schedule_with_warmup(opt, int(total * args.warmup), total)
     console.print(f"[cyan]Eğitim: {args.epochs} epoch x ~{steps_per_epoch} adım[/cyan]")
+    anchor, a_w = None, getattr(args, "anchor_weight", 0.0) or 0.0
+    a_free, a_fw = frozenset(x for x in (getattr(args, "anchor_free", "") or "").split(",") if x), getattr(args, "anchor_free_weight", 0.0) or 0.0
+    if getattr(args, "anchor", None) and (a_w > 0 or a_fw > 0):
+        with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):   # loading must not move the run's RNG streams
+            anchor, _, _ = PusulaModel.load(args.anchor, device=device)
+        anchor.eval()
+        for prm in anchor.parameters():
+            prm.requires_grad_(False)
+        console.print(f"[cyan]Kayma koruması: {args.anchor} (ağırlık {a_w}; serbest {sorted(a_free)}: {a_fw})[/cyan]")
 
     log = (out / "train_log.jsonl").open("a", encoding="utf-8")
     best, step = -1.0, 0
@@ -282,7 +313,7 @@ def train(args) -> None:
         model.train()
         epoch_rng = rng.getstate()
         batches = make_batches(train_data, enc, args.token_budget, args.max_train_options, rng)
-        t_epoch, running = time.time(), 0.0
+        t_epoch, running, a_run = time.time(), 0.0, 0.0
         finished = state["batch"] if state else 0
         if state:
             torch.set_rng_state(state["torch_rng"])
@@ -305,7 +336,14 @@ def train(args) -> None:
                 break  # the run's length is reached: validate, keep the weights, fit temperatures
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device.type == "cuda"):
                 logits, _ = forward_batch(model, enc, train_data, batch, device)
+                if anchor is not None:
+                    with torch.no_grad():
+                        t_logits, _ = forward_batch(anchor, enc, train_data, batch, device)
             loss = batch_loss(logits, batch, args.alpha, device)
+            if anchor is not None:
+                a_loss, a_kl = anchor_loss(logits, t_logits, batch, a_w, a_free, a_fw)
+                loss = loss + a_loss
+                a_run += a_kl
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
@@ -318,7 +356,8 @@ def train(args) -> None:
                 running = 0.0
                 rate = i / (time.time() - t_epoch)
                 console.print(f"epoch {epoch} adım {i}/{len(batches)} loss {avg:.4f} ({rate:.1f} adım/s)")
-                log.write(json.dumps({"epoch": epoch, "step": step, "loss": avg}) + "\n")
+                log.write(json.dumps({"epoch": epoch, "step": step, "loss": avg, **({"anchor_kl": a_run / args.log_every} if anchor is not None else {})}) + "\n")
+                a_run = 0.0
                 log.flush()
             stop = max_steps > 0 and step >= max_steps
             if save_every > 0 and (step % save_every == 0 or stop or step == total_steps):
@@ -374,6 +413,10 @@ def main(argv=None) -> None:
     p.add_argument("--max-train-options", type=int, default=8)
     p.add_argument("--log-every", type=int, default=50)
     p.add_argument("--seed", type=int, default=7)
+    p.add_argument("--anchor", help="drift guard: a saved Pusula model (usually the --init model); KL to its answers is added to the loss")
+    p.add_argument("--anchor-weight", type=float, default=0.0, help="KL weight for questions outside --anchor-free")
+    p.add_argument("--anchor-free", default="", help="comma-separated question names the run is meant to change")
+    p.add_argument("--anchor-free-weight", type=float, default=0.0, help="KL weight for the --anchor-free questions")
     p.add_argument("--min-risky", default="",
                    help='safety floors, e.g. "guvenlik=6,dolandiricilik=5": percent risky among the name\'s training items')
     train(p.parse_args(argv))
