@@ -448,6 +448,21 @@ def _fresh(path: Path) -> Path:
     return path
 
 
+def keep_copy(decider, keep_dir: Path, step: int) -> Optional[Path]:
+    """A lasting copy of this checkpoint's adapter (LoRA + readout, no optimizer state) as ``<keep_dir>/adim_<step>``, for
+    weight averaging and per-checkpoint evaluation (12 Dec 2026, Pusula 2.1 short extra training): ``last`` and ``best`` are
+    overwritten. Written to ``.tmp`` and renamed, so a folder without the suffix is complete; a copy that already exists (a
+    resumed run saving the same step again) is kept as it is."""
+    keep_dir.mkdir(parents=True, exist_ok=True)
+    dst = keep_dir / f"adim_{step:05d}"
+    if dst.exists():
+        return None
+    tmp = _fresh(keep_dir / f"adim_{step:05d}.tmp")
+    decider.save_adapter(tmp, {"step": step})
+    tmp.rename(dst)
+    return dst
+
+
 def params_digest(params) -> int:
     """63-bit digest of the exact values of `params` (fp32 view, so bf16 and fp32 hash the same way)."""
     import hashlib
@@ -531,7 +546,7 @@ def train(a) -> None:
     epochs_batches = [micro_batches(train_items, a.token_budget, random.Random(a.seed + e)) for e in range(a.epochs)]
     schedule = [b for eb in epochs_batches for b in eb]
     steps_total = math.ceil(len(schedule) / a.accum)
-    warmup = max(1, int(0.03 * steps_total))
+    warmup = max(1, int(a.warmup_frac * steps_total))
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warmup) * max(
         0.0, 0.5 * (1 + math.cos(math.pi * min(1.0, s / steps_total)))))
     step, best = 0, -1.0
@@ -544,6 +559,8 @@ def train(a) -> None:
         opt.load_state_dict(torch.load(last / "optimizer.pt", map_location="cpu"))
         sched.load_state_dict(torch.load(last / "scheduler.pt", map_location="cpu"))
         say(f"[yellow]Kaldığı yerden devam: adım {step}/{steps_total}[/yellow]")
+        if a.keep_dir and main:  # a save cut between `last` and its kept copy: `last` holds exactly this step (Codex 12 Dec 2026)
+            keep_copy(decider, Path(a.keep_dir), step)
     say(f"[cyan]{steps_total} adım ({a.accum} mikro-batch/adım), {len(schedule)} mikro-batch[/cyan]")
 
     if world > 1 and not params_in_sync(dist, params, decider.device):
@@ -646,6 +663,8 @@ def train(a) -> None:
                 torch.save(sched.state_dict(), tmp / "scheduler.pt")
                 (tmp / "trainer_state.json").write_text(json.dumps({"step": step, "best": best, "token_budget": a.token_budget, "accum": a.accum}))
                 _swap_in(tmp, last)
+                if a.keep_dir:
+                    keep_copy(decider, Path(a.keep_dir), step)
             if world > 1:
                 dist.barrier()
     if main and not a.bench:
@@ -770,6 +789,7 @@ def main(argv=None) -> None:
     t.add_argument("--lora-rank", type=int, default=32)
     t.add_argument("--init-adapter", default=None, help="start from this trained adapter (LoRA + readout) instead of base d3")
     t.add_argument("--lr", type=float, default=1e-4)
+    t.add_argument("--warmup-frac", type=float, default=0.03, help="linear warm-up share of the steps before the cosine decay")
     t.add_argument("--readout-lr", type=float, default=2e-5)
     t.add_argument("--label-smoothing", type=float, default=0.05)
     t.add_argument("--token-budget", type=int, default=8192, help="padded tokens per micro-batch")
@@ -781,6 +801,8 @@ def main(argv=None) -> None:
                    help="weight of the hard-label loss; the rest is KL to the teacher distribution (1 = no distillation)")
     t.add_argument("--log-every", type=int, default=10)
     t.add_argument("--save-every", type=int, default=200)
+    t.add_argument("--keep-dir", default=None,
+                   help="also keep every checkpoint's adapter as <dir>/adim_<step> (weight averaging, per-checkpoint eval)")
     t.add_argument("--save-minutes", type=float, default=0,
                    help="also validate and save when this many minutes passed since the last save (0 = off)")
     t.add_argument("--val-every", type=int, default=0,
