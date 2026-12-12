@@ -17,6 +17,7 @@ order per sample so the model learns the options, not their positions.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import random
@@ -41,6 +42,7 @@ class Item:
     count: int          # number of options
     soft: Optional[list[float]] = None  # teacher distribution in the shown order (knowledge distillation)
     ref: Optional[tuple] = None  # (position among the pairs, example id, option keys as shown): eval --preds
+    anchor: Optional[tuple[list[float], float]] = None  # anchor distribution in the shown order, KL weight
 
 
 BOOST_MAX = 3.0  # class balance: a rare label value gets at most 3 times its natural share (user decision, 21 Oct 2026)
@@ -185,9 +187,78 @@ def select_pairs(examples: list[Example], label_source: str, rng: Optional[rando
     return pairs
 
 
+def load_anchor(a) -> tuple[dict, dict]:
+    path = a.anchor_preds
+    for k in ("anchor_weight", "anchor_free_weight"):
+        weight = getattr(a, k)
+        flag = "--" + k.replace("_", "-")
+        if not math.isfinite(weight) or weight < 0:
+            raise SystemExit(f"{flag}: sonlu ve negatif olmayan bir sayı olmalı")
+        if weight > 0 and path is None:
+            raise SystemExit(f"{flag}: pozitif ağırlık için --anchor-preds gerekli")
+    if path is None and not a.anchor_free:
+        return {}, {}
+    settings = {"preds": path, "weight": a.anchor_weight, "free": a.anchor_free, "free_weight": a.anchor_free_weight,
+                "sha256": None}
+    rows = {}
+    if path is not None:
+        digest = hashlib.sha256()
+        try:
+            with Path(path).open("rb") as f:
+                for n, line in enumerate(f, 1):
+                    digest.update(line)
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                        key = row["id"], row["q"]
+                        if not all(isinstance(k, str) for k in key):
+                            raise ValueError
+                    except (ValueError, KeyError, TypeError):
+                        raise SystemExit(f"--anchor-preds {path}:{n}: geçersiz tahmin satırı") from None
+                    values = row.get("keys"), row.get("p")
+                    rows[key] = values if rows.get(key, values) == values else None
+        except OSError as e:
+            raise SystemExit(f"--anchor-preds {path}: dosya okunamadı ({e.strerror})") from None
+        settings["sha256"] = digest.hexdigest()
+    return {"anchor": settings}, rows
+
+
+def anchor_targets(pairs: list, meta: dict, rows: dict) -> tuple[dict, dict]:
+    settings = meta.get("anchor")
+    if not settings or not settings["preds"]:
+        return {}, {}
+    free = {name.strip() for name in settings["free"].split(",")}
+    targets, matched, required = {}, 0, 0
+    for ex, name in pairs:
+        key = ex.id, name
+        matched += key in rows
+        weight = settings["free_weight"] if name in free else settings["weight"]
+        if not weight:
+            continue
+        required += 1
+        where = f"--anchor-preds {settings['preds']}: {ex.id}/{name}"
+        if key not in rows:
+            raise SystemExit(f"{where} için tahmin yok")
+        if rows[key] is None:
+            raise SystemExit(f"{where} için birbiriyle uyuşmayan tahminler var")
+        keys, p = rows[key]
+        expected = ex.questions[name].option_keys()
+        if (not isinstance(keys, list) or not all(isinstance(k, str) for k in keys)
+                or sorted(keys) != sorted(expected)):
+            raise SystemExit(f"{where}: seçenek anahtarları uyuşmuyor")
+        if (not isinstance(p, list) or len(p) != len(keys)
+                or not all(type(v) in (float, int) and 0 <= v <= 1.001 + 1e-9 for v in p)
+                or not 0.999 - 1e-9 <= sum(p) <= 1.001 + 1e-9):  # margin: float rounding at the boundary
+            raise SystemExit(f"{where}: p sonlu, negatif olmayan olasılıklar içermeli ve toplamı 1 olmalı (tolerans 0.001)")
+        total = sum(p)  # eval rounds each probability to five decimals
+        targets[key] = ({k: v / total for k, v in zip(keys, p)}, weight)
+    return targets, {"selected": len(pairs), "matched": matched, "required": required}
+
+
 def build_items(examples: list[Example], decider, label_source: str, rng: Optional[random.Random],
                 max_prompts: int = 0, weights: Optional[dict[str, float]] = None,
-                class_balance: bool | frozenset = False) -> list[Item]:
+                class_balance: bool | frozenset = False, anchors: Optional[dict] = None) -> list[Item]:
     from .d3model import prompt_for, shuffled_order
 
     pairs = select_pairs(examples, label_source, rng, max_prompts, weights, class_balance)
@@ -205,9 +276,11 @@ def build_items(examples: list[Example], decider, label_source: str, rng: Option
         if soft is not None and order is not None:
             soft = [soft[i] for i in order]
         ref = (k, ex.id, [keys[i] for i in order] if order is not None else list(keys))
-        meta.append((name, q.type, shown, len(keys), soft, ref))
+        target = anchors.get((ex.id, name)) if anchors else None
+        anchor = ([target[0][key] for key in ref[2]], target[1]) if target else None
+        meta.append((name, q.type, shown, len(keys), soft, ref, anchor))
     ids = decider.encode(prompts)
-    return [Item(n, t, i, lab, c, s, r) for i, (n, t, lab, c, s, r) in zip(ids, meta)]
+    return [Item(n, t, i, lab, c, s, r, a) for i, (n, t, lab, c, s, r, a) in zip(ids, meta)]
 
 
 def smoothed_ce(logits, labels, counts, eps: float):
@@ -238,6 +311,25 @@ def distill_kl(logits, batch):
     logp = torch.log_softmax(logits[rows].float(), dim=-1)
     valid = target > 0
     return (target[valid] * (target[valid].log() - logp[valid])).sum() / len(rows)
+
+
+def anchor_loss(logits, batch):
+    """Weighted KL over the whole batch, plus the unweighted sum and count for logging."""
+    import torch
+
+    rows = [r for r, it in enumerate(batch) if it.anchor is not None]
+    if not rows:
+        zero = logits.new_zeros(())
+        return zero, zero, 0
+    k = logits.shape[1]
+    probs, weights = zip(*(batch[r].anchor for r in rows))
+    target = torch.tensor([p + [0.0] * (k - len(p)) for p in probs], device=logits.device, dtype=torch.float32)
+    counts = torch.tensor([batch[r].count for r in rows], device=logits.device)
+    valid = torch.arange(k, device=logits.device)[None] < counts[:, None]
+    logp = torch.log_softmax(logits[rows].float().masked_fill(~valid, -torch.inf), dim=-1)
+    kl = (torch.xlogy(target, target) - target * logp.masked_fill(target == 0, 0.0)).sum(-1)
+    w = target.new_tensor(weights)
+    return (w * kl).sum() / len(batch), kl.detach().sum(), len(rows)
 
 
 def micro_batches(items: list[Item], token_budget: int, rng: Optional[random.Random]) -> list[list[Item]]:
@@ -349,6 +441,9 @@ def run_check(a) -> None:
     """CPU gate: the training and evaluation items build exactly as `train` / `eval` build them (labels valid,
     validation not empty). Exits non-zero on any problem; lengths over the token budgets are reported (an item
     longer than the budget runs as a batch of its own)."""
+    anchor_meta, rows = load_anchor(a)
+    if a.anchor_preds and not a.data:
+        raise SystemExit("--anchor-preds kapsamı için --data gerekli")
     decider = TokenizerDecider(a.d3)
     report, problems = {}, []
 
@@ -365,8 +460,9 @@ def run_check(a) -> None:
         weights = {name: a.focus_weight for name in a.focus.split(",") if name} if a.focus else None
         try:
             train_ex = read_examples(Path(a.data) / "train.jsonl")
-            shares = risky_shares(select_pairs(train_ex, "final", random.Random(a.seed), a.max_prompts, weights,
-                                               _balance(a)), "final")
+            pairs = select_pairs(train_ex, "final", random.Random(a.seed), a.max_prompts, weights, _balance(a))
+            shares = risky_shares(pairs, "final")
+            _, coverage = anchor_targets(pairs, anchor_meta, rows)
             train_items = build_items(train_ex, decider, "final", random.Random(a.seed), a.max_prompts, weights,
                                       _balance(a))
             val_items = val_set(read_examples(Path(a.data) / "val.jsonl"), decider, a.seed, a.max_val)
@@ -374,6 +470,8 @@ def run_check(a) -> None:
             problems.append(f"{a.data}: {type(e).__name__}: {e}")
         else:
             report["safety_risky_pct"] = shares
+            if coverage:
+                report["anchor_coverage"] = coverage
             problems += floor_problems(shares, floors)
             lengths("train", train_items, a.token_budget)
             lengths("val", val_items, a.token_budget)
@@ -448,7 +546,7 @@ def _fresh(path: Path) -> Path:
     return path
 
 
-def keep_copy(decider, keep_dir: Path, step: int) -> Optional[Path]:
+def keep_copy(decider, keep_dir: Path, step: int, anchor_meta: Optional[dict] = None) -> Optional[Path]:
     """A lasting copy of this checkpoint's adapter (LoRA + readout, no optimizer state) as ``<keep_dir>/adim_<step>``, for
     weight averaging and per-checkpoint evaluation (12 Dec 2026, Pusula 2.1 short extra training): ``last`` and ``best`` are
     overwritten. Written to ``.tmp`` and renamed, so a folder without the suffix is complete; a copy that already exists (a
@@ -458,7 +556,7 @@ def keep_copy(decider, keep_dir: Path, step: int) -> Optional[Path]:
     if dst.exists():
         return None
     tmp = _fresh(keep_dir / f"adim_{step:05d}.tmp")
-    decider.save_adapter(tmp, {"step": step})
+    decider.save_adapter(tmp, {"step": step, **(anchor_meta or {})})
     tmp.rename(dst)
     return dst
 
@@ -500,6 +598,13 @@ def train(a) -> None:
     if a.val_every and a.val_every % a.save_every:  # before any GPU work
         raise SystemExit(f"--val-every {a.val_every} --save-every {a.save_every} katı olmalı (doğrulama yalnız kayıtta yapılır)")
     floors = parse_floors(a.min_risky)
+    anchor_meta, rows = load_anchor(a)
+    train_ex, val_ex = read_examples(Path(a.data) / "train.jsonl"), read_examples(Path(a.data) / "val.jsonl")
+    weights = {name: a.focus_weight for name in a.focus.split(",") if name} if a.focus else None
+    pairs = select_pairs(train_ex, "final", random.Random(a.seed), a.max_prompts, weights, _balance(a))
+    anchors, coverage = anchor_targets(pairs, anchor_meta, rows)
+    shares = risky_shares(pairs, "final")  # build_items picks the same pairs with the same seed
+    del pairs, rows
     import torch
     import torch.distributed as dist
 
@@ -518,12 +623,14 @@ def train(a) -> None:
         dist.barrier()
     resume = (last / "trainer_state.json").exists() and not a.bench
     start = str(last) if resume else a.init_adapter  # continue from a trained Pusula adapter (e.g. v1 -> v2)
-    train_ex, val_ex = read_examples(Path(a.data) / "train.jsonl"), read_examples(Path(a.data) / "val.jsonl")
+    if resume:
+        state = json.loads((last / "trainer_state.json").read_text())
+        if state.get("anchor") != anchor_meta.get("anchor"):
+            raise SystemExit(f"{last}: referans ayarları veya --anchor-preds SHA256 değeri kayıtla uyuşmuyor")
     if not a.bench and not any(ex.labels.get("final") for ex in val_ex):  # before d3 is loaded (GPU time)
         raise SystemExit(f"{Path(a.data) / 'val.jsonl'}: etiketli doğrulama sorusu yok; en iyi kayıt seçilemez")
-    weights = {name: a.focus_weight for name in a.focus.split(",") if name} if a.focus else None
-    shares = risky_shares(select_pairs(train_ex, "final", random.Random(a.seed), a.max_prompts, weights, _balance(a)),
-                          "final")  # the same pairs build_items picks below (same seed, the first use of the rng)
+    if coverage:
+        say(f"referans tahminleri: {coverage['matched']}/{coverage['selected']} eşleşme, {coverage['required']} gerekli")
     say("güvenlik riskli payı: " + (", ".join(f"{k} %{v['pct']:g} ({v['risky']}/{v['n']})" for k, v in shares.items()) or "yok"))
     bad = floor_problems(shares, floors)
     if bad:  # before d3 is loaded (GPU time)
@@ -535,7 +642,7 @@ def train(a) -> None:
         sync_params(dist, [p for p in decider.backbone.parameters() if p.requires_grad] + [decider.readout])
     rng = random.Random(a.seed)
     t0 = time.time()
-    train_items = build_items(train_ex, decider, "final", rng, a.max_prompts, weights, _balance(a))
+    train_items = build_items(train_ex, decider, "final", rng, a.max_prompts, weights, _balance(a), anchors)
     val_items = val_set(val_ex, decider, a.seed, a.max_val)
     say(f"[cyan]{len(train_items)} eğitim / {len(val_items)} doğrulama sorusu "
         f"({time.time() - t0:.0f}s tokenizasyon), {world} GPU[/cyan]")
@@ -552,7 +659,6 @@ def train(a) -> None:
     step, best = 0, -1.0
     bad = skipped = 0  # non-finite micro-batch losses (all GPUs) / optimizer steps skipped for non-finite gradients; kept across resume
     if resume:
-        state = json.loads((last / "trainer_state.json").read_text())
         saved = (state.get("token_budget", a.token_budget), state.get("accum", a.accum))
         if saved != (a.token_budget, a.accum):  # the step counter is an index into a schedule these two values define
             raise SystemExit(f"{last}: kayıt token bütçesi/accum {saved} ile yazıldı, bu çalıştırma {(a.token_budget, a.accum)}")
@@ -562,7 +668,7 @@ def train(a) -> None:
         sched.load_state_dict(torch.load(last / "scheduler.pt", map_location="cpu"))
         say(f"[yellow]Kaldığı yerden devam: adım {step}/{steps_total}[/yellow]")
         if a.keep_dir and main:  # a save cut between `last` and its kept copy: `last` holds exactly this step (Codex 12 Dec 2026)
-            keep_copy(decider, Path(a.keep_dir), step)
+            keep_copy(decider, Path(a.keep_dir), step, anchor_meta)
     say(f"[cyan]{steps_total} adım ({a.accum} mikro-batch/adım), {len(schedule)} mikro-batch[/cyan]")
 
     if world > 1 and not params_in_sync(dist, params, decider.device):
@@ -570,6 +676,8 @@ def train(a) -> None:
     decider.backbone.train()
     log = (out / "train_log.jsonl").open("a", encoding="utf-8") if main else None
     running, t_step = 0.0, time.time()
+    running_kl, running_anchored = 0.0, 0
+    logged = step  # the last logged step: the final interval may be shorter than --log-every (Codex 12 Dec 2026)
     t_save = t_step
     bench_tokens, t_bench = 0, 0.0
     while step < steps_total:
@@ -580,7 +688,7 @@ def train(a) -> None:
             torch.cuda.reset_peak_memory_stats()
         if a.bench and step >= 1:
             bench_tokens += sum(len(it.ids) for b in step_batches for it in b)  # real tokens, all GPUs
-        step_loss, step_bad = 0.0, 0
+        step_loss, step_bad, step_kl, step_anchored = 0.0, 0, 0.0, 0
         for batch in step_batches[rank::world]:
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 logits = decider.logits([it.ids for it in batch], [it.count for it in batch])
@@ -588,21 +696,35 @@ def train(a) -> None:
             loss = smoothed_ce(logits, labels, [it.count for it in batch], a.label_smoothing)
             if a.distill_alpha < 1.0:
                 loss = a.distill_alpha * loss + (1 - a.distill_alpha) * distill_kl(logits, batch)
+            if anchors:
+                penalty, kl, anchored = anchor_loss(logits, batch)
+                if anchored:
+                    loss = loss + penalty
             if not torch.isfinite(loss):  # one bad micro-batch must not poison the weights
                 step_bad += 1
                 continue
             (loss / len(step_batches)).backward()
             step_loss += loss.item() / len(step_batches)
+            if anchors and anchored:
+                step_kl += kl.item()
+                step_anchored += anchored
         if world > 1:
             for p in params:
                 if p.grad is None:
                     p.grad = torch.zeros_like(p)
                 dist.all_reduce(p.grad)  # sum of per-GPU partial means = mean over the step's micro-batches
-            t = torch.tensor([step_loss, float(step_bad)], device=decider.device)
+            stats = [step_loss, float(step_bad)]
+            if anchors:
+                stats += [step_kl, float(step_anchored)]
+            t = torch.tensor(stats, device=decider.device)
             dist.all_reduce(t)  # only this step's partial losses: the running sum must not be reduced again
             step_loss, step_bad = t[0].item(), int(round(t[1].item()))
+            if anchors:
+                step_kl, step_anchored = t[2:].tolist()
         bad += step_bad
         running += step_loss
+        running_kl += step_kl
+        running_anchored += step_anchored
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
         if torch.isfinite(norm):  # same decision on every GPU: gradients were all-reduced
             opt.step()
@@ -625,14 +747,20 @@ def train(a) -> None:
                 with (out / "bench.jsonl").open("a") as f:
                     f.write(json.dumps(res) + "\n")
             break
-        if step % a.log_every == 0:
-            rate = a.log_every / (time.time() - t_step)
-            say(f"adım {step}/{steps_total} loss {running / a.log_every:.4f} ({rate:.2f} adım/s)"
+        if step % a.log_every == 0 or step == steps_total:
+            n = step - logged
+            rate = n / (time.time() - t_step)
+            mean_kl = running_kl / max(running_anchored, 1)
+            anchor_log = {"anchor_kl": mean_kl} if coverage else {}
+            say(f"adım {step}/{steps_total} loss {running / n:.4f} ({rate:.2f} adım/s)"
+                + (f" anchor_kl {mean_kl:.4f}" if coverage else "")
                 + (f" [yellow]atlanan: {bad} mikro-batch, {skipped} adım[/yellow]" if bad or skipped else ""))
             if main:
-                log.write(json.dumps({"step": step, "loss": running / a.log_every, "bad": bad, "skipped": skipped}) + "\n")
+                log.write(json.dumps({"step": step, "loss": running / n, "bad": bad, "skipped": skipped,
+                                      **anchor_log}) + "\n")
                 log.flush()
-            running, t_step = 0.0, time.time()
+            running, t_step, logged = 0.0, time.time(), step
+            running_kl, running_anchored = 0.0, 0
         due = save_due(step, steps_total, a.save_every, 0 if a.bench else a.save_minutes, time.time() - t_save)
         if world > 1 and a.save_minutes and not a.bench and due is not True:
             # the clocks of the ranks may disagree: all ranks reach this line together (the step schedule is shared)
@@ -654,24 +782,25 @@ def train(a) -> None:
                     best = m["macro_acc"]
                     if main:
                         tmp = _fresh(out / "best.tmp")
-                        decider.save_adapter(tmp, {"step": step, "val": m})
+                        decider.save_adapter(tmp, {"step": step, "val": m, **anchor_meta})
                         _swap_in(tmp, out / "best")
             elif main:
                 say(f"adım {step} kayıt (doğrulama yok)")
             if main:
                 tmp = _fresh(out / "last.tmp")
-                decider.save_adapter(tmp, {"step": step})
+                decider.save_adapter(tmp, {"step": step, **anchor_meta})
                 torch.save(opt.state_dict(), tmp / "optimizer.pt")
                 torch.save(sched.state_dict(), tmp / "scheduler.pt")
                 (tmp / "trainer_state.json").write_text(json.dumps({"step": step, "best": best, "token_budget": a.token_budget, "accum": a.accum,
-                                                                   "bad": bad, "skipped": skipped}))
+                                                                   "bad": bad, "skipped": skipped, **anchor_meta}))
                 _swap_in(tmp, last)
                 if a.keep_dir:
-                    keep_copy(decider, Path(a.keep_dir), step)
+                    keep_copy(decider, Path(a.keep_dir), step, anchor_meta)
             if world > 1:
                 dist.barrier()
     if main and not a.bench:
-        (out / "DONE").write_text(json.dumps({"steps": step, "best_val_macro_acc": best, "bad": bad, "skipped": skipped}))
+        (out / "DONE").write_text(json.dumps({"steps": step, "best_val_macro_acc": best, "bad": bad, "skipped": skipped,
+                                             **anchor_meta}))
         say(f"[green]✓ Bitti: en iyi val macro_acc {best:.4f} → {out / 'best'}[/green]")
     if world > 1:
         dist.destroy_process_group()
@@ -841,6 +970,11 @@ def main(argv=None) -> None:
     c.add_argument("--seed", type=int, default=17)
     c.add_argument("--token-budget", type=int, default=8192)
     c.add_argument("--eval-token-budget", type=int, default=16384)
+    for parser in (t, c):
+        parser.add_argument("--anchor-preds", help="eval --preds ile yazılan referans tahmin dosyası")
+        parser.add_argument("--anchor-weight", type=float, default=0.0, help="--anchor-free dışındaki soruların KL ağırlığı")
+        parser.add_argument("--anchor-free", default="", help="hedef soru adları, virgülle ayrılır")
+        parser.add_argument("--anchor-free-weight", type=float, default=0.0, help="--anchor-free sorularının KL ağırlığı")
     d = sub.add_parser("ddpcheck", help="multi-GPU link test before training (run under torchrun)")
     d.add_argument("--mb", type=int, default=256, help="size of the large all-reduce in MiB")
     d.add_argument("--small", type=int, default=200, help="number of 1 MiB all-reduces")
