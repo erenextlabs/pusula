@@ -550,12 +550,14 @@ def train(a) -> None:
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / warmup) * max(
         0.0, 0.5 * (1 + math.cos(math.pi * min(1.0, s / steps_total)))))
     step, best = 0, -1.0
+    bad = skipped = 0  # non-finite micro-batch losses (all GPUs) / optimizer steps skipped for non-finite gradients; kept across resume
     if resume:
         state = json.loads((last / "trainer_state.json").read_text())
         saved = (state.get("token_budget", a.token_budget), state.get("accum", a.accum))
         if saved != (a.token_budget, a.accum):  # the step counter is an index into a schedule these two values define
             raise SystemExit(f"{last}: kayıt token bütçesi/accum {saved} ile yazıldı, bu çalıştırma {(a.token_budget, a.accum)}")
         step, best = state["step"], state.get("best", -1.0)
+        bad, skipped = state.get("bad", 0), state.get("skipped", 0)
         opt.load_state_dict(torch.load(last / "optimizer.pt", map_location="cpu"))
         sched.load_state_dict(torch.load(last / "scheduler.pt", map_location="cpu"))
         say(f"[yellow]Kaldığı yerden devam: adım {step}/{steps_total}[/yellow]")
@@ -570,7 +572,6 @@ def train(a) -> None:
     running, t_step = 0.0, time.time()
     t_save = t_step
     bench_tokens, t_bench = 0, 0.0
-    bad = skipped = 0  # non-finite micro-batch losses / optimizer steps skipped for non-finite gradients
     while step < steps_total:
         step_batches = schedule[step * a.accum:(step + 1) * a.accum]
         if a.bench and step == 1:  # the first step warms up kernels and the allocator
@@ -579,7 +580,7 @@ def train(a) -> None:
             torch.cuda.reset_peak_memory_stats()
         if a.bench and step >= 1:
             bench_tokens += sum(len(it.ids) for b in step_batches for it in b)  # real tokens, all GPUs
-        step_loss = 0.0
+        step_loss, step_bad = 0.0, 0
         for batch in step_batches[rank::world]:
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 logits = decider.logits([it.ids for it in batch], [it.count for it in batch])
@@ -588,7 +589,7 @@ def train(a) -> None:
             if a.distill_alpha < 1.0:
                 loss = a.distill_alpha * loss + (1 - a.distill_alpha) * distill_kl(logits, batch)
             if not torch.isfinite(loss):  # one bad micro-batch must not poison the weights
-                bad += 1
+                step_bad += 1
                 continue
             (loss / len(step_batches)).backward()
             step_loss += loss.item() / len(step_batches)
@@ -597,9 +598,10 @@ def train(a) -> None:
                 if p.grad is None:
                     p.grad = torch.zeros_like(p)
                 dist.all_reduce(p.grad)  # sum of per-GPU partial means = mean over the step's micro-batches
-            t = torch.tensor([step_loss], device=decider.device)
+            t = torch.tensor([step_loss, float(step_bad)], device=decider.device)
             dist.all_reduce(t)  # only this step's partial losses: the running sum must not be reduced again
-            step_loss = t.item()
+            step_loss, step_bad = t[0].item(), int(round(t[1].item()))
+        bad += step_bad
         running += step_loss
         norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
         if torch.isfinite(norm):  # same decision on every GPU: gradients were all-reduced
@@ -628,7 +630,7 @@ def train(a) -> None:
             say(f"adım {step}/{steps_total} loss {running / a.log_every:.4f} ({rate:.2f} adım/s)"
                 + (f" [yellow]atlanan: {bad} mikro-batch, {skipped} adım[/yellow]" if bad or skipped else ""))
             if main:
-                log.write(json.dumps({"step": step, "loss": running / a.log_every}) + "\n")
+                log.write(json.dumps({"step": step, "loss": running / a.log_every, "bad": bad, "skipped": skipped}) + "\n")
                 log.flush()
             running, t_step = 0.0, time.time()
         due = save_due(step, steps_total, a.save_every, 0 if a.bench else a.save_minutes, time.time() - t_save)
@@ -661,14 +663,15 @@ def train(a) -> None:
                 decider.save_adapter(tmp, {"step": step})
                 torch.save(opt.state_dict(), tmp / "optimizer.pt")
                 torch.save(sched.state_dict(), tmp / "scheduler.pt")
-                (tmp / "trainer_state.json").write_text(json.dumps({"step": step, "best": best, "token_budget": a.token_budget, "accum": a.accum}))
+                (tmp / "trainer_state.json").write_text(json.dumps({"step": step, "best": best, "token_budget": a.token_budget, "accum": a.accum,
+                                                                   "bad": bad, "skipped": skipped}))
                 _swap_in(tmp, last)
                 if a.keep_dir:
                     keep_copy(decider, Path(a.keep_dir), step)
             if world > 1:
                 dist.barrier()
     if main and not a.bench:
-        (out / "DONE").write_text(json.dumps({"steps": step, "best_val_macro_acc": best}))
+        (out / "DONE").write_text(json.dumps({"steps": step, "best_val_macro_acc": best, "bad": bad, "skipped": skipped}))
         say(f"[green]✓ Bitti: en iyi val macro_acc {best:.4f} → {out / 'best'}[/green]")
     if world > 1:
         dist.destroy_process_group()
