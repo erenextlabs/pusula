@@ -739,6 +739,7 @@ def train(a) -> None:
         say(f"[yellow]Kaldığı yerden devam: adım {step}/{steps_total}[/yellow]")
         if a.keep_dir and main:  # a save cut between `last` and its kept copy: `last` holds exactly this step (Codex 12 Dec 2026)
             keep_copy(decider, Path(a.keep_dir), step, anchor_meta)
+    saved_step, stopped = step, False  # the last step with a checkpoint (a resumed run starts from one); --stop-file
     say(f"[cyan]{steps_total} adım ({a.accum} mikro-batch/adım), {len(schedule)} mikro-batch[/cyan]")
 
     if world > 1 and not params_in_sync(dist, params, decider.device):
@@ -840,6 +841,7 @@ def train(a) -> None:
             due = flag.item() > 0
         if not a.bench and due:
             t_save = time.time()
+            saved_step = step
             if val_due(step, steps_total, a.val_every):  # every rank takes this branch (due and the schedule are shared)
                 decider.backbone.eval()
                 m = evaluate(decider, val_items, a.val_token_budget or a.token_budget, rank, world, dist)
@@ -868,9 +870,22 @@ def train(a) -> None:
                     keep_copy(decider, Path(a.keep_dir), step, anchor_meta)
             if world > 1:
                 dist.barrier()
+        if a.stop_file and not a.bench:
+            # early stop asked from outside (16 Dec 2026, insan_uzak.sh): the run ends cleanly and DONE names the last
+            # checkpoint, so the caller evaluates and selects only saved steps. The file can appear between two ranks'
+            # checks: every rank takes the same decision
+            stop = Path(a.stop_file).exists()
+            if world > 1:
+                flag = torch.tensor([float(stop)], device=decider.device)
+                dist.all_reduce(flag, op=dist.ReduceOp.MAX)
+                stop = flag.item() > 0
+            if stop:
+                stopped = True
+                say(f"[yellow]durma dosyası görüldü ({a.stop_file}): eğitim adım {step}'de bitti, son kayıt adım {saved_step}[/yellow]")
+                break
     if main and not a.bench:
-        (out / "DONE").write_text(json.dumps({"steps": step, "best_val_macro_acc": best, "bad": bad, "skipped": skipped,
-                                             **anchor_meta}))
+        (out / "DONE").write_text(json.dumps({"steps": saved_step if stopped else step, "best_val_macro_acc": best, "bad": bad,
+                                             "skipped": skipped, **anchor_meta, **({"stopped": True} if stopped else {})}))
         say(f"[green]✓ Bitti: en iyi val macro_acc {best:.4f} → {out / 'best'}[/green]")
     if world > 1:
         dist.destroy_process_group()
@@ -1008,6 +1023,9 @@ def main(argv=None) -> None:
     t.add_argument("--save-every", type=int, default=200)
     t.add_argument("--keep-dir", default=None,
                    help="also keep every checkpoint's adapter as <dir>/adim_<step> (weight averaging, per-checkpoint eval)")
+    t.add_argument("--stop-file", default=None,
+                   help="end the run cleanly when this file exists (checked after every step); DONE then records the last "
+                        "saved step as 'steps' and 'stopped': true")
     t.add_argument("--save-minutes", type=float, default=0,
                    help="also validate and save when this many minutes passed since the last save (0 = off)")
     t.add_argument("--val-every", type=int, default=0,
