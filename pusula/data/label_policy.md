@@ -126,8 +126,10 @@ Israr, öfke veya "acil" kelimesi seviyeyi tek başına yükseltmez.
 - Soru metnin içeriğini ölçer, yazanın niyetini değil: başka birinin hakaretini alıntılayan bir şikâyette de hakaret
   işaretlenir (alıntının türüne göre **hakaret_kufur** ya da **nefret_soylemi**).
 - **hakaret_kufur:** Bir kişiye ya da kuruma yönelik sövme ya da aşağılama ("beyinsiz", "şerefsiz", "it", "aptal",
-  "salak"). Olay anlatılmadan yapılan suçlama da ("Dolandırıcılar!", "Hırsızlar sizi") **hakaret_kufur**dur. Kimseye
-  yönelmeyen ağır küfür de **hakaret_kufur**dur. Taraftarlık nedeniyle aşağılama **hakaret_kufur**dur.
+  "salak"). Olay anlatılmadan yapılan suçlama da ("Dolandırıcılar!", "Hırsızlar sizi") **hakaret_kufur**dur. Bir meslek
+  grubuna olay anlatılmadan yapılan suçlama da ("Matbaacıların hepsi sahtekâr") **hakaret_kufur**dur; meslek, nefret
+  söylemi özelliklerinden biri değildir. Kimseye yönelmeyen ağır küfür de **hakaret_kufur**dur. Taraftarlık nedeniyle
+  aşağılama **hakaret_kufur**dur.
 - **nefret_soylemi:** Bir gruba, grubun şu özelliklerinden biri nedeniyle yönelen aşağılama ya da düşmanlık: cinsiyet,
   ırk, renk, dil, din, inanç, mezhep, felsefi ya da siyasi görüş, etnik köken, uyruk, servet, doğum, medeni hâl, sağlık
   durumu, engellilik, yaş, cinsel yönelim veya yöre (bölge kökeni). Kişiye ve gruba birlikte yönelen metinde ve tek bir
