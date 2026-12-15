@@ -188,3 +188,66 @@ def test_short_run_logs_final_partial_interval(job, tmp_path, monkeypatch):
     train_rows = [r for r in rows if "loss" in r]
     assert train_rows and train_rows[-1]["step"] == steps
     assert train_rows[-1]["anchor_kl"] > 0 and math.isfinite(train_rows[-1]["loss"])
+
+
+def test_exempt_pairs_need_no_prediction_and_are_saved(job, tmp_path, capsys):
+    ex, preds, args = job
+    ex2 = ex.model_copy(update={"id": "m2", "meta": {"kaynak": "kisa_gen"}})
+    data = tmp_path / "train.jsonl"
+    data.write_text(ex.model_dump_json() + "\n" + ex2.model_dump_json() + "\n")
+    check = ["check", *args, "--anchor-preds", str(preds), "--anchor-weight=1", "--anchor-free=edit"]
+    with pytest.raises(SystemExit, match="m2/route.*tahmin yok"):
+        T.main(check)
+    T.main([*check, "--anchor-exempt", "kisa_gen:route"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["anchor_coverage"] == {"selected": 4, "matched": 1, "required": 1, "exempt": 1}
+    a = SimpleNamespace(anchor_preds=str(preds), anchor_weight=1, anchor_free="edit", anchor_free_weight=0,
+                        anchor_exempt="kisa_gen:route, eski:edit")
+    meta, rows = T.load_anchor(a)
+    assert meta["anchor"]["exempt"] == "eski:edit,kisa_gen:route"
+    anchors, _ = T.anchor_targets(T.select_pairs([ex, ex2], "final", None), meta, rows)
+    assert ("m2", "route") not in anchors and ("m1", "route") in anchors
+    plain = SimpleNamespace(anchor_preds=str(preds), anchor_weight=1, anchor_free="edit", anchor_free_weight=0)
+    assert "exempt" not in T.load_anchor(plain)[0]["anchor"]   # older runs' settings unchanged
+
+
+@pytest.mark.parametrize(("spec", "message"), [("kisa_gen", "tanınmadı"), (":hakaret", "tanınmadı"), ("a:", "tanınmadı")])
+def test_bad_exempt_stops(job, tmp_path, spec, message):
+    _, preds, args = job
+    with pytest.raises(SystemExit, match=message):
+        T.main(["check", *args, "--anchor-preds", str(preds), "--anchor-weight=1", "--anchor-exempt", spec])
+    with pytest.raises(SystemExit, match="--anchor-preds gerekli"):
+        T.main(["check", *args, "--anchor-exempt", "kisa_gen:route"])
+
+
+def test_min_source_guard_stops_before_d3(job, tmp_path, monkeypatch, capsys):
+    ex, _, args = job
+    ex2 = ex.model_copy(update={"id": "m2", "meta": {"kaynak": "kisa_gen"}})
+    (tmp_path / "train.jsonl").write_text(ex.model_dump_json() + "\n" + ex2.model_dump_json() + "\n")
+    T.main(["check", *args, "--min-source", "kisa_gen=2"])
+    assert json.loads(capsys.readouterr().out)["source_pairs"] == {"kisa_gen": 2}
+    with pytest.raises(SystemExit):
+        T.main(["check", *args, "--min-source", "kisa_gen=3,gizli_gen=1"])
+    assert "gizli_gen: 0 çift" in capsys.readouterr().out
+    monkeypatch.setattr(T, "_dist", lambda: (0, 1, "cpu"))
+    monkeypatch.setattr(d3model.D3Decider, "load", lambda *a, **k: pytest.fail("d3 loaded without the source"))
+    with pytest.raises(SystemExit, match="eğitim kaynağı eksik: gizli_gen: 0 çift, en az 1"):
+        T.main(["train", *args, "--out", str(tmp_path / "o"), "--min-source", "gizli_gen=1"])
+    for bad in ("kisa_gen", "kisa_gen=0", "kisa_gen=x", "=3"):
+        with pytest.raises(SystemExit, match="tanınmadı"):
+            T.main(["check", *args, "--min-source", bad])
+
+
+def test_exempt_shared_key_and_distill_and_duplicate_source_stop(job, tmp_path):
+    ex, preds, args = job
+    twin = ex.model_copy(update={"meta": {"kaynak": "kisa_gen"}})   # same id, other source
+    a = SimpleNamespace(anchor_preds=str(preds), anchor_weight=1, anchor_free="edit", anchor_free_weight=0,
+                        anchor_exempt="kisa_gen:route")
+    meta, rows = T.load_anchor(a)
+    with pytest.raises(SystemExit, match="aynı kimliği"):
+        T.anchor_targets(T.select_pairs([ex, twin], "final", None), meta, rows)
+    with pytest.raises(SystemExit, match="distill-alpha"):
+        T.main(["train", *args, "--out", str(tmp_path / "o"), "--anchor-preds", str(preds), "--anchor-weight=1",
+                "--anchor-exempt", "kisa_gen:route", "--distill-alpha=0.5"])
+    with pytest.raises(SystemExit, match="iki kez"):
+        T.main(["check", *args, "--min-source", "kisa_gen=5,kisa_gen=1"])

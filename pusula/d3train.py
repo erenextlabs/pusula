@@ -187,6 +187,33 @@ def select_pairs(examples: list[Example], label_source: str, rng: Optional[rando
     return pairs
 
 
+def parse_min_source(spec: str) -> dict[str, int]:
+    """--min-source "kisa_gen=5000,gizli_gen=2500" -> minimum selected training pairs per meta.kaynak (15 Dec 2026: the 15 Dec
+    round silently lost the boundary rows that taught the insult rule; a missing source must stop the run before d3 loads)."""
+    out = {}
+    for part in filter(None, (x.strip() for x in (spec or "").split(","))):
+        name, sep, value = part.partition("=")
+        try:
+            n = int(value)
+        except ValueError:
+            n = -1
+        if not sep or not name.strip() or n < 1:
+            raise SystemExit(f"--min-source: '{part}' tanınmadı (kaynak=en az çift sayısı)")
+        if name.strip() in out:
+            raise SystemExit(f"--min-source: '{name.strip()}' iki kez verildi")
+        out[name.strip()] = n
+    return out
+
+
+def source_problems(pairs: list, floors: dict[str, int]) -> tuple[dict[str, int], list[str]]:
+    got = {}
+    for ex, _ in pairs:
+        k = str(ex.meta.get("kaynak", ""))
+        got[k] = got.get(k, 0) + 1
+    bad = [f"{k}: {got.get(k, 0)} çift, en az {n}" for k, n in sorted(floors.items()) if got.get(k, 0) < n]
+    return {k: got.get(k, 0) for k in sorted(floors)}, bad
+
+
 def load_anchor(a) -> tuple[dict, dict]:
     path = a.anchor_preds
     for k in ("anchor_weight", "anchor_free_weight"):
@@ -196,10 +223,15 @@ def load_anchor(a) -> tuple[dict, dict]:
             raise SystemExit(f"{flag}: sonlu ve negatif olmayan bir sayı olmalı")
         if weight > 0 and path is None:
             raise SystemExit(f"{flag}: pozitif ağırlık için --anchor-preds gerekli")
+    exempt = parse_exempt(getattr(a, "anchor_exempt", ""))
+    if exempt and path is None:
+        raise SystemExit("--anchor-exempt: --anchor-preds gerekli")
     if path is None and not a.anchor_free:
         return {}, {}
     settings = {"preds": path, "weight": a.anchor_weight, "free": a.anchor_free, "free_weight": a.anchor_free_weight,
                 "sha256": None}
+    if exempt:  # only when used: older runs' saved settings (resume check) stay byte-identical
+        settings["exempt"] = ",".join(f"{s}:{q}" for s, q in sorted(exempt))
     rows = {}
     if path is not None:
         digest = hashlib.sha256()
@@ -224,14 +256,31 @@ def load_anchor(a) -> tuple[dict, dict]:
     return {"anchor": settings}, rows
 
 
+def parse_exempt(spec: str) -> frozenset:
+    """--anchor-exempt "kisa_gen:hakaret,..." -> {("kisa_gen", "hakaret"), ...}: (meta.kaynak, question) pairs that get no
+    anchor (15 Dec 2026: rule-labelled boundary rows must raise their margin by hard-label CE, not stay at the start model)."""
+    out = set()
+    for part in filter(None, (x.strip() for x in (spec or "").split(","))):
+        src, sep, q = part.partition(":")
+        if not sep or not src.strip() or not q.strip():
+            raise SystemExit(f"--anchor-exempt: '{part}' tanınmadı (kaynak:soru)")
+        out.add((src.strip(), q.strip()))
+    return frozenset(out)
+
+
 def anchor_targets(pairs: list, meta: dict, rows: dict) -> tuple[dict, dict]:
     settings = meta.get("anchor")
     if not settings or not settings["preds"]:
         return {}, {}
     free = {name.strip() for name in settings["free"].split(",")}
-    targets, matched, required = {}, 0, 0
+    exempt = parse_exempt(settings.get("exempt", ""))
+    targets, matched, required, skipped, exempt_keys = {}, 0, 0, 0, set()
     for ex, name in pairs:
         key = ex.id, name
+        if (str(ex.meta.get("kaynak", "")), name) in exempt:
+            skipped += 1  # no anchor and no prediction needed
+            exempt_keys.add(key)
+            continue
         matched += key in rows
         weight = settings["free_weight"] if name in free else settings["weight"]
         if not weight:
@@ -253,7 +302,13 @@ def anchor_targets(pairs: list, meta: dict, rows: dict) -> tuple[dict, dict]:
             raise SystemExit(f"{where}: p sonlu, negatif olmayan olasılıklar içermeli ve toplamı 1 olmalı (tolerans 0.001)")
         total = sum(p)  # eval rounds each probability to five decimals
         targets[key] = ({k: v / total for k, v in zip(keys, p)}, weight)
-    return targets, {"selected": len(pairs), "matched": matched, "required": required}
+    shared = sorted(exempt_keys & set(targets))
+    if shared:  # targets are keyed by (id, question): a shared key would hand the exempt row an anchor (Codex 15 Dec 2026)
+        raise SystemExit(f"--anchor-exempt: muaf ve kilitli çift aynı kimliği taşıyor ({shared[0][0]}/{shared[0][1]})")
+    cov = {"selected": len(pairs), "matched": matched, "required": required}
+    if exempt:
+        cov["exempt"] = skipped
+    return targets, cov
 
 
 def build_items(examples: list[Example], decider, label_source: str, rng: Optional[random.Random],
@@ -454,8 +509,11 @@ def run_check(a) -> None:
                         "over_budget": sum(x > budget for x in lens)}
 
     floors = parse_floors(a.min_risky)
+    src_floors = parse_min_source(a.min_source)
     if floors and not a.data:
         problems.append("--min-risky --data olmadan denetlenemez")
+    if src_floors and not a.data:
+        problems.append("--min-source --data olmadan denetlenemez")
     if a.data:
         weights = {name: a.focus_weight for name in a.focus.split(",") if name} if a.focus else None
         try:
@@ -473,6 +531,9 @@ def run_check(a) -> None:
             if coverage:
                 report["anchor_coverage"] = coverage
             problems += floor_problems(shares, floors)
+            if src_floors:
+                report["source_pairs"], bad_src = source_problems(pairs, src_floors)
+                problems += [f"--min-source {b}" for b in bad_src]
             lengths("train", train_items, a.token_budget)
             lengths("val", val_items, a.token_budget)
             if not val_items:
@@ -598,12 +659,16 @@ def train(a) -> None:
     if a.val_every and a.val_every % a.save_every:  # before any GPU work
         raise SystemExit(f"--val-every {a.val_every} --save-every {a.save_every} katı olmalı (doğrulama yalnız kayıtta yapılır)")
     floors = parse_floors(a.min_risky)
+    src_floors = parse_min_source(a.min_source)
+    if a.anchor_exempt and a.distill_alpha < 1.0:  # exempt rows must learn the hard label only (Codex 15 Dec 2026)
+        raise SystemExit("--anchor-exempt --distill-alpha < 1 ile birlikte kullanılamaz")
     anchor_meta, rows = load_anchor(a)
     train_ex, val_ex = read_examples(Path(a.data) / "train.jsonl"), read_examples(Path(a.data) / "val.jsonl")
     weights = {name: a.focus_weight for name in a.focus.split(",") if name} if a.focus else None
     pairs = select_pairs(train_ex, "final", random.Random(a.seed), a.max_prompts, weights, _balance(a))
     anchors, coverage = anchor_targets(pairs, anchor_meta, rows)
     shares = risky_shares(pairs, "final")  # build_items picks the same pairs with the same seed
+    src_got, src_bad = source_problems(pairs, src_floors)
     del pairs, rows
     import torch
     import torch.distributed as dist
@@ -630,11 +695,16 @@ def train(a) -> None:
     if not a.bench and not any(ex.labels.get("final") for ex in val_ex):  # before d3 is loaded (GPU time)
         raise SystemExit(f"{Path(a.data) / 'val.jsonl'}: etiketli doğrulama sorusu yok; en iyi kayıt seçilemez")
     if coverage:
-        say(f"referans tahminleri: {coverage['matched']}/{coverage['selected']} eşleşme, {coverage['required']} gerekli")
+        say(f"referans tahminleri: {coverage['matched']}/{coverage['selected']} eşleşme, {coverage['required']} gerekli"
+            + (f", {coverage['exempt']} muaf" if "exempt" in coverage else ""))
     say("güvenlik riskli payı: " + (", ".join(f"{k} %{v['pct']:g} ({v['risky']}/{v['n']})" for k, v in shares.items()) or "yok"))
     bad = floor_problems(shares, floors)
     if bad:  # before d3 is loaded (GPU time)
         raise SystemExit("güvenlik riskli payı alt sınırın altında: " + "; ".join(bad))
+    if src_floors:
+        say("kaynak çiftleri: " + ", ".join(f"{k} {v}" for k, v in src_got.items()))
+    if src_bad:  # before d3 is loaded (GPU time)
+        raise SystemExit("--min-source: eğitim kaynağı eksik: " + "; ".join(src_bad))
     decider = D3Decider.load(a.d3, adapter=start, lora_rank=a.lora_rank,
                              gradient_checkpointing=not a.no_grad_ckpt, load_in_4bit=_precision(a), device=device)
     decider.readout.requires_grad_(True)
@@ -917,6 +987,9 @@ def main(argv=None) -> None:
     t.add_argument("--min-risky", default="",
                    help="safety floors, e.g. guvenlik=6,hakaret=3.5: stop before loading d3 when a named safety question "
                         "is missing or its risky label share (percent of its training items) is below the floor")
+    t.add_argument("--min-source", default="",
+                   help="minimum selected pairs per meta.kaynak, e.g. kisa_gen=5000: stop before loading d3 when a source "
+                        "is missing or smaller")
     t.add_argument("--epochs", type=int, default=1)
     t.add_argument("--lora-rank", type=int, default=32)
     t.add_argument("--init-adapter", default=None, help="start from this trained adapter (LoRA + readout) instead of base d3")
@@ -967,6 +1040,7 @@ def main(argv=None) -> None:
     c.add_argument("--no-class-balance", action="store_true")
     c.add_argument("--balance-only", default="")
     c.add_argument("--min-risky", default="", help="as in train: a floor below its value is a gate failure")
+    c.add_argument("--min-source", default="", help="as in train: a source below its count is a gate failure")
     c.add_argument("--seed", type=int, default=17)
     c.add_argument("--token-budget", type=int, default=8192)
     c.add_argument("--eval-token-budget", type=int, default=16384)
@@ -975,6 +1049,8 @@ def main(argv=None) -> None:
         parser.add_argument("--anchor-weight", type=float, default=0.0, help="--anchor-free dışındaki soruların KL ağırlığı")
         parser.add_argument("--anchor-free", default="", help="hedef soru adları, virgülle ayrılır")
         parser.add_argument("--anchor-free-weight", type=float, default=0.0, help="--anchor-free sorularının KL ağırlığı")
+        parser.add_argument("--anchor-exempt", default="",
+                            help="kaynak:soru çiftleri (virgülle): meta.kaynak'ı ve sorusu eşleşen çiftlerde kilit yok, tahmin gerekmez")
     d = sub.add_parser("ddpcheck", help="multi-GPU link test before training (run under torchrun)")
     d.add_argument("--mb", type=int, default=256, help="size of the large all-reduce in MiB")
     d.add_argument("--small", type=int, default=200, help="number of 1 MiB all-reduces")
