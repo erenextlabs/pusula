@@ -15,6 +15,7 @@ import math
 import random
 import shutil
 import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -39,6 +40,7 @@ class Item:
     options: list[list[int]]   # token ids per option (question + option text)
     label: int
     soft: Optional[list[float]]
+    source: str = ""
 
 
 class Encoded:
@@ -49,13 +51,14 @@ class Encoded:
         cache: dict[str, list[list[int]]] = {}
         self.items: list[Item] = []
         for si, ex in enumerate(examples):
+            source = str(ex.meta.get("kaynak", ""))
             for name, label in ex.labels.get("final", {}).items():
                 q = ex.questions[name]
                 key = q.model_dump_json()
                 if key not in cache:
                     cache[key] = enc.encode_options(q)
                 keys = q.option_keys()
-                self.items.append(Item(si, name, q.type, cache[key], keys.index(label), ex.teacher.get(name)))
+                self.items.append(Item(si, name, q.type, cache[key], keys.index(label), ex.teacher.get(name), source))
 
 
 def subsample(item: Item, max_options: int, rng: random.Random) -> tuple[list[int], int, Optional[list[float]]]:
@@ -119,11 +122,17 @@ def forward_batch(model: PusulaModel, enc: PairEncoder, data: Encoded, batch, de
     return logits, counts
 
 
-def anchor_loss(logits, t_logits, batch, weight: float, free: frozenset, free_weight: float):
+def anchor_loss(logits, t_logits, batch, weight: float, free: frozenset, free_weight: float, exempt: frozenset = frozenset()):
     """Drift guard (Nano 2.2, 12 Dec 2026): KL(anchor model || student) per row, weighted by question: `free` questions (the
     target of the run) get `free_weight`, every other question `weight`. Averaged over all rows of the batch, like the CE term.
-    Padded options carry NEG in both logit rows, so their probability is about 0 and they add nothing."""
-    w = torch.tensor([free_weight if it.name in free else weight for it, _, _, _ in batch], device=logits.device, dtype=torch.float32)
+    Exempt source/question pairs get weight 0. Padded options carry NEG in both logit rows and add nothing."""
+    weights = [free_weight if it.name in free else weight for it, _, _, _ in batch]
+    if exempt:
+        for i, (it, _, _, _) in enumerate(batch):
+            source = getattr(it, "source", "")
+            if (source, it.name) in exempt or (source, "*") in exempt:
+                weights[i] = 0.0
+    w = torch.tensor(weights, device=logits.device, dtype=torch.float32)
     if not bool((w > 0).any()):
         return logits.new_zeros(()), 0.0
     log_q = F.log_softmax(logits.float(), dim=-1)
@@ -221,6 +230,27 @@ def check_floors(examples: list[Example], text: str) -> None:
         raise SystemExit("Eğitim verisi riskli pay alt sınırının altında: " + "; ".join(problems))
 
 
+def parse_anchor_exempt(spec: str) -> frozenset:
+    pairs = set()
+    if spec:
+        for part in spec.split(","):
+            fields = [field.strip() for field in part.split(":")]
+            if len(fields) != 2 or not all(fields):
+                raise SystemExit(f"--anchor-exempt: invalid pair {part!r} (expected source:question)")
+            pairs.add(tuple(fields))
+    return frozenset(pairs)
+
+
+def check_anchor_exempt(examples: list[Example], exempt: frozenset) -> None:
+    counts = Counter((str(ex.meta.get("kaynak", "")), name)
+                     for ex in examples for name in ex.labels.get("final", {}))
+    for source, name in sorted(exempt):
+        n = sum(count for (src, _), count in counts.items() if src == source) if name == "*" else counts[source, name]
+        if not n:
+            raise SystemExit(f"--anchor-exempt: {source}:{name} matches no training item")
+        console.print(f"Anchor exemption {source}:{name}: {n} training items", markup=False)
+
+
 def train(args) -> None:
     from transformers import AutoTokenizer, get_linear_schedule_with_warmup
 
@@ -231,14 +261,21 @@ def train(args) -> None:
         args.token_budget = 65536 if device.type == "cuda" else 2048
     train_examples = read_examples(Path(args.data) / "train.jsonl")
     check_floors(train_examples, getattr(args, "min_risky", "") or "")  # before any model loads
-    for k in ("anchor_weight", "anchor_free_weight"):  # drift guard: no silent run without it (Codex nano23)
-        v = getattr(args, k, 0.0) or 0.0
+    a_w = getattr(args, "anchor_weight", 0.0) or 0.0
+    a_fw = getattr(args, "anchor_free_weight", 0.0) or 0.0
+    for k, v in (("anchor-weight", a_w), ("anchor-free-weight", a_fw)):
         if not math.isfinite(v) or v < 0:
-            raise SystemExit(f"--{k.replace('_', '-')} must be a finite number >= 0, got {v}")
+            raise SystemExit(f"--{k} must be a finite number >= 0, got {v}")
         if v > 0 and not getattr(args, "anchor", None):
-            raise SystemExit(f"--{k.replace('_', '-')} {v} needs --anchor")
+            raise SystemExit(f"--{k} {v} needs --anchor")
     if getattr(args, "anchor", None) and not Path(args.anchor).is_dir():
         raise SystemExit(f"--anchor {args.anchor}: not a directory")
+    exempt_spec = getattr(args, "anchor_exempt", "") or ""
+    exempt = parse_anchor_exempt(exempt_spec)
+    if exempt:
+        if not getattr(args, "anchor", None) or not (a_w > 0 or a_fw > 0):
+            raise SystemExit("--anchor-exempt needs --anchor and a positive anchor weight")
+        check_anchor_exempt(train_examples, exempt)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -248,13 +285,15 @@ def train(args) -> None:
     ckpt = out / "ckpt"
     _recover(ckpt)  # a save cut between the two renames leaves ckpt.old complete; a half-written ckpt.tmp is dropped
     resume = getattr(args, "resume", False) and ckpt.exists()
+    state = torch.load(ckpt / "trainer.pt", map_location="cpu", weights_only=False) if resume else None
+    if state is not None and state.get("anchor_exempt", "") != exempt_spec:
+        raise SystemExit("--anchor-exempt differs from the checkpoint setting")
     source = ckpt if resume else init
     if source:
         model, tokenizer, _ = PusulaModel.load(source, device=device)
         model.meta.pop("max_length", None)  # saved files take this run's --max-length, not the source's
     else:
         tokenizer = AutoTokenizer.from_pretrained(args.base_model)
-    state = torch.load(ckpt / "trainer.pt", map_location="cpu", weights_only=False) if resume else None
     enc = PairEncoder(tokenizer, max_length=args.max_length)
     t0 = time.time()
     train_data = Encoded(train_examples, enc)
@@ -277,8 +316,8 @@ def train(args) -> None:
         total = min(total, total_steps)
     sched = get_linear_schedule_with_warmup(opt, int(total * args.warmup), total)
     console.print(f"[cyan]Eğitim: {args.epochs} epoch x ~{steps_per_epoch} adım[/cyan]")
-    anchor, a_w = None, getattr(args, "anchor_weight", 0.0) or 0.0
-    a_free, a_fw = frozenset(x for x in (getattr(args, "anchor_free", "") or "").split(",") if x), getattr(args, "anchor_free_weight", 0.0) or 0.0
+    anchor = None
+    a_free = frozenset(x for x in (getattr(args, "anchor_free", "") or "").split(",") if x)
     if getattr(args, "anchor", None) and (a_w > 0 or a_fw > 0):
         with torch.random.fork_rng(devices=[device] if device.type == "cuda" else []):   # loading must not move the run's RNG streams
             anchor, _, _ = PusulaModel.load(args.anchor, device=device)
@@ -296,6 +335,8 @@ def train(args) -> None:
         rng.setstate(state["rng"])
         log.seek(state["log_position"])
         log.truncate()
+    elif exempt:
+        log.write(json.dumps({"anchor_exempt": exempt_spec}, ensure_ascii=False) + "\n")
 
     def checkpoint(done: bool = False) -> None:
         """Publish a complete checkpoint; a kill at any point leaves ckpt or ckpt.old complete (same path as d3train, every OS)."""
@@ -304,7 +345,7 @@ def train(args) -> None:
         saved = dict(optimizer=opt.state_dict(), scheduler=sched.state_dict(), epoch=epoch,
                      batch=i, step=step, best=best, rng=epoch_rng, torch_rng=torch.get_rng_state(),
                      cuda_rng=torch.cuda.get_rng_state_all() if torch.cuda.is_available() else None,
-                     running=running, done=done, log_position=log.tell())
+                     running=running, anchor_running=a_run, done=done, log_position=log.tell(), anchor_exempt=exempt_spec)
         model.save(tmp, tokenizer, args.max_length)
         torch.save(saved, tmp / "trainer.pt")
         _swap_in(tmp, ckpt)
@@ -320,6 +361,7 @@ def train(args) -> None:
             if state["cuda_rng"] is not None:
                 torch.cuda.set_rng_state_all(state["cuda_rng"])
             running = state["running"]
+            a_run = state.get("anchor_running", 0.0)
             done = state["done"]
             state = None
             if done:
@@ -341,7 +383,7 @@ def train(args) -> None:
                         t_logits, _ = forward_batch(anchor, enc, train_data, batch, device)
             loss = batch_loss(logits, batch, args.alpha, device)
             if anchor is not None:
-                a_loss, a_kl = anchor_loss(logits, t_logits, batch, a_w, a_free, a_fw)
+                a_loss, a_kl = anchor_loss(logits, t_logits, batch, a_w, a_free, a_fw, exempt)
                 loss = loss + a_loss
                 a_run += a_kl
             loss.backward()
@@ -417,6 +459,8 @@ def main(argv=None) -> None:
     p.add_argument("--anchor-weight", type=float, default=0.0, help="KL weight for questions outside --anchor-free")
     p.add_argument("--anchor-free", default="", help="comma-separated question names the run is meant to change")
     p.add_argument("--anchor-free-weight", type=float, default=0.0, help="KL weight for the --anchor-free questions")
+    p.add_argument("--anchor-exempt", default="",
+                   help="comma-separated source:question pairs with zero anchor weight (* matches every question of the source)")
     p.add_argument("--min-risky", default="",
                    help='safety floors, e.g. "guvenlik=6,dolandiricilik=5": percent risky among the name\'s training items')
     train(p.parse_args(argv))

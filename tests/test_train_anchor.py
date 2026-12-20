@@ -30,6 +30,23 @@ def test_anchor_loss_weights_and_padding():
     assert float(none) == 0.0 and kl0 == 0.0
 
 
+def test_anchor_loss_exempt_sources():
+    batch = rows("a", "a", "b", "b", "a")
+    for (item, _, _, _), source in zip(batch, ("insan", "teacher", "insan", "rules")):
+        item.source = source
+    s = torch.tensor([[2.0, 0.0], [1.0, 0.0], [3.0, 0.0], [4.0, 0.0], [0.5, 0.0]], requires_grad=True)
+    t = s.detach().flip(-1)
+    free = frozenset({"a"})
+    exempt = frozenset({("insan", "a"), ("rules", "*")})
+    loss, kl = T.anchor_loss(s, t, batch, 2.0, free, 0.5, exempt)
+    kept = [1, 2, 4]
+    expected, expected_kl = T.anchor_loss(s[kept], t[kept], [batch[i] for i in kept], 2.0, free, 0.5)
+    assert loss.item() == pytest.approx(expected.item() * len(kept) / len(batch))
+    assert kl == expected_kl
+    loss.backward()
+    assert torch.count_nonzero(s.grad[[0, 3]]) == 0
+
+
 @pytest.fixture
 def pilot(tmp_path, tiny_engine, example, choice_q, tokenizer, monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
@@ -39,6 +56,7 @@ def pilot(tmp_path, tiny_engine, example, choice_q, tokenizer, monkeypatch):
     tiny_engine.model.save(initial, tokenizer, 128)
     example.questions = {"q": choice_q}
     example.labels = {"final": {"q": choice_q.option_keys()[1]}}   # a label the start model does not prefer: training moves it
+    example.meta["kaynak"] = "insan"
     data = "\n".join(example.model_dump_json() for _ in range(4)) + "\n"
     for split in ("train", "val"):
         (tmp_path / f"{split}.jsonl").write_text(data)
@@ -65,6 +83,49 @@ def test_anchor_reduces_drift_and_logs(pilot, tmp_path):
     assert not any("anchor_kl" in r for r in (json.loads(x) for x in (tmp_path / "plain/train_log.jsonl").read_text().splitlines()))
 
 
+def test_anchor_exempt_run_matches_free_run(pilot, tmp_path, capsys):
+    initial, args = pilot
+    free, exempt = tmp_path / "free", tmp_path / "exempt"
+    guarded = [*args, "--anchor", str(initial), "--anchor-weight", "50", "--anchor-free", "q"]
+    T.main([*guarded, "--out", str(free)])
+    T.main([*guarded, "--out", str(exempt), "--anchor-free-weight", "20", "--anchor-exempt", "insan:*"])
+    assert drift(free / "best", exempt / "best") == 0.0
+    setting, *logs = (exempt / "train_log.jsonl").read_text().splitlines()
+    assert json.loads(setting)["anchor_exempt"] == "insan:*"
+    assert logs == (free / "train_log.jsonl").read_text().splitlines()
+    assert "Anchor exemption insan:*: 4 training items" in capsys.readouterr().out
+
+
+def test_anchor_exempt_resume_matches_full(pilot, tmp_path):
+    initial, args = pilot
+    train = tmp_path / "train.jsonl"
+    examples = [json.loads(line) for line in train.read_text().splitlines()]
+    for i in (1, 3):   # seed 7 trains example 3 first: the interrupted run must carry a pending KL total (Codex review, minor)
+        examples[i]["meta"]["kaynak"] = "teacher"
+    train.write_text("".join(json.dumps(ex) + "\n" for ex in examples))
+    full, resumed = tmp_path / "full", tmp_path / "resumed"
+    guarded = [*args, "--anchor", str(initial), "--anchor-weight", "50", "--anchor-exempt", "insan:q", "--save-every", "2"]
+    T.main([*guarded, "--out", str(full)])
+    T.main([*guarded, "--out", str(resumed), "--max-steps", "1"])
+    saved = torch.load(resumed / "ckpt" / "trainer.pt", map_location="cpu", weights_only=False)
+    assert saved["anchor_running"] > 0 and saved["anchor_exempt"] == "insan:q"
+    T.main([*guarded, "--out", str(resumed), "--resume"])
+    assert (full / "train_log.jsonl").read_bytes() == (resumed / "train_log.jsonl").read_bytes()
+    assert drift(full / "best", resumed / "best") == 0.0
+
+
+def test_anchor_exempt_resume_rejects_changed_spec(pilot, tmp_path):
+    initial, args = pilot
+    out = tmp_path / "resumed"
+    guarded = [*args, "--out", str(out), "--anchor", str(initial), "--anchor-weight", "50", "--save-every", "2"]
+    T.main([*guarded, "--anchor-exempt", "insan:q", "--max-steps", "1"])
+    log = out / "train_log.jsonl"
+    before = log.read_bytes()
+    with pytest.raises(SystemExit, match="--anchor-exempt"):
+        T.main([*guarded, "--anchor-exempt", "insan:*", "--resume"])
+    assert log.read_bytes() == before
+
+
 @pytest.mark.parametrize("extra", [["--anchor-weight", "1"], ["--anchor-free-weight", "0.3"],
                                    ["--anchor", "INIT", "--anchor-weight", "-1"], ["--anchor", "INIT", "--anchor-weight", "nan"],
                                    ["--anchor", "/yok/klasor", "--anchor-weight", "1"]])
@@ -74,3 +135,22 @@ def test_anchor_bad_settings_stop(pilot, tmp_path, extra):
     with pytest.raises(SystemExit):
         T.main([*args, "--out", str(tmp_path / "bad"), *extra])
     assert not (tmp_path / "bad" / "best").exists()
+
+
+@pytest.mark.parametrize("spec", ["insan", "insan:", ":q", "insan:q:extra", "insan:q,", "teacher:*", "insan:q,insan:typo"])
+def test_anchor_exempt_bad_pairs_stop(pilot, tmp_path, spec):
+    initial, args = pilot
+    out = tmp_path / "bad"
+    with pytest.raises(SystemExit, match="--anchor-exempt"):
+        T.main([*args, "--out", str(out), "--anchor", str(initial), "--anchor-weight", "1", "--anchor-exempt", spec])
+    assert not (out / "best").exists()
+
+
+@pytest.mark.parametrize("has_anchor", [False, True])
+def test_anchor_exempt_needs_active_guard(pilot, tmp_path, has_anchor):
+    initial, args = pilot
+    out = tmp_path / "bad"
+    extra = ["--anchor", str(initial)] if has_anchor else []
+    with pytest.raises(SystemExit, match="--anchor-exempt"):
+        T.main([*args, "--out", str(out), "--anchor-exempt", "insan:q", *extra])
+    assert not (out / "best").exists()
