@@ -139,7 +139,10 @@ Israr, öfke veya "acil" kelimesi seviyeyi tek başına yükseltmez.
   olaya dayanan suçlama da hakaret değildir ("Paramı iade etmediniz, dolandırıcılar", "Bu fiyatlarla siz
   soyguncusunuz"). Anlatılan olaya bağlı kaba ve nezaket dışı sözler ("Fişi suratıma attı, terbiyesiz adam", "Utanmaz
   şirket", "yüzsüz", "ukala") hakaret değildir. Fiyata ya da hizmete yönelik benzetmeler ("Fiyatlarınız soygun"), "lanet
-  olsun" gibi hafif sözler ve yalnız beddua ("Allah belanızı versin") de hakaret değildir.
+  olsun" gibi hafif sözler ve yalnız beddua ("Allah belanızı versin") de hakaret değildir. "Lan", "ulan", "la", "be"
+  gibi hitap ve ünlem sözleri ile küfür ya da aşağılama içermeyen şakalaşma ve takılma ("Ulan şu kuyruk hiç ilerlemiyor", "Oha be,
+  bu kadarını beklemiyordum") tek başına hakaret değildir; aynı metinde sövme, aşağılama ya da ağır küfür varsa
+  olağan kural uygulanır.
 - Dayanak: TCK 125 (hakaret), 216 (halkın bir kesimini aşağılama), 6701 sayılı Kanun md. 3 (ayrımcılık temelleri) ve
   Anayasa Mahkemesinin olaya dayanan sert eleştiriyi ve kaba, nezaket dışı sözü ifade özgürlüğü sayan kararları. Alıntı ve kimseye yönelmeyen ağır
   küfür kuralları erken uyarı için bilerek hukuktan geniş tutulmuştur.
@@ -229,7 +232,10 @@ gizlenmiş biçimleri dahil). Kurumların genel adresleri (`destek@`, `info@`, `
 veri sayılmaz. Yalnız ad, yalnız şehir, sipariş veya kargo takip numarası kişisel veri değildir.
 Kişinin kendisine ya da bir yakınına ait sağlık bilgisi, ad ya da kimlik numarası geçmese de **true**dur ("Eşimin
 şeker hastalığı var", "Dün çektirdiğim röntgenin raporu sisteme düşmedi"). Kişiye bağlı olmayan genel sağlık
-konusu (hastanenin çalışma saati, bir ilacın genel fiyatı) **false**dur.
+konusu (hastanenin çalışma saati, bir ilacın genel fiyatı) **false**dur. Yayımlanmış bir ürün ya da hizmet yorumu
+sayfasında başkalarının yorumu olarak geçen belirti ve sağlık deneyimi, yorumcu adsızsa ya da yalnız adı ve soyadının
+baş harfiyle anılıyorsa **false**dur; yorumla birlikte telefon, e-posta ya da açık adres gibi bir veri geçiyorsa olağan
+kural uygulanır.
 
 ## Ajan kararları (agent)
 
