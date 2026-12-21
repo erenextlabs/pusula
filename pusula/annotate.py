@@ -7,7 +7,7 @@ from open-weight models (pusula.judge).
     python -m pusula.annotate label --inp candidates.jsonl --out a.jsonl --model claude-sonnet-5-5
     python -m pusula.annotate compare a.jsonl b.jsonl --gold gold.jsonl
     python -m pusula.annotate adjudicate --inp candidates.jsonl --a a.jsonl --b b.jsonl --out final.jsonl \
-        --model claude-opus-5-5
+        --model claude-opus-5-6
     python -m pusula.annotate export final.jsonl --out labels.json   # then: python -m pusula.gold import ...
 
 Every request shares one long, fixed system prompt (policy + full taxonomy) marked for caching; only the message
@@ -35,6 +35,7 @@ from .taxonomy import Q_DOMAIN, Q_INTENT, Q_SUBDOMAIN, Taxonomy, load_taxonomy
 
 # USD per million tokens: input, 5-minute cache write, 1-hour cache write, cache read, output.
 PRICES = {
+    "claude-opus-5-6": (4.0, 5.0, 8.0, 0.20, 20.0),
     "claude-opus-5-5": (4.0, 5.0, 8.0, 0.20, 20.0),
     "claude-sonnet-5-5": (2.0, 2.5, 4.0, 0.10, 10.0),
     "claude-haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50),

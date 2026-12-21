@@ -24,6 +24,7 @@ def _example(extra=None):
 def test_cost_counts_cache_and_batch():
     u = {"input_tokens": 1_000_000, "cache_read_input_tokens": 1_000_000, "cache_creation_input_tokens": 0,
          "output_tokens": 1_000_000}
+    assert cost("claude-opus-5-6", u) == 4.0 + 0.2 + 20.0
     assert cost("claude-opus-5-5", u) == 4.0 + 0.2 + 20.0
     assert cost("claude-opus-5-5", u, batch=True) == (4.0 + 0.2 + 20.0) / 2
     assert cost("claude-sonnet-5-5", {"cache_creation_input_tokens": 1_000_000}, ttl="1h") == 4.0
