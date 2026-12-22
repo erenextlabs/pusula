@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pusula"
-version = "2.0.0"
+version = "2.1.0"
 description = "Pusula: fast, calibrated Turkish decision engine — answers choice / yes-no / score questions about any text in milliseconds"
 readme = "README.md"
 authors = [{ name = "Hasan Şahin" }, { name = "Ahmet Sayman" }]

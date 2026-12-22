@@ -4,7 +4,7 @@
 
 ### Türkçe İçin Geliştirilmiş Tam Kapsamlı Karar Modeli
 
-Eğitimde kullanılmamış 500 lisanslı gerçek müşteri mesajında Pusula 2.0 için %90,6, temel Decision 3.0 için %84,0 doğruluk ölçülmüştür.
+Eğitimde kullanılmamış 500 lisanslı gerçek müşteri mesajında Pusula 2.1 için %92,2, temel model d3-ultra için %83,4 doğruluk ölçülmüştür.
 
 [English](README.md) • [Türkçe](README_TR.md) • [Web sitesi](https://erenextlabs.github.io/pusula/tr/)
 
@@ -20,7 +20,7 @@ prompt enjeksiyonu içerip içermediği ya da ne kadar acil olduğu) cevap verir
 için bir olasılık** döndürür. Yaygın karar modelleri (Decision 3.0, Jev, Laya ve diğerleri) öncelikle İngilizce için
 geliştirilmiştir ve Türkçedeki doğrulukları sınırlıdır. **Pusula, Türkçeye uyarlanmış Decision 3.0'dır.**
 
-- **Önce Türkçe.** [vllm-sr/d3](https://huggingface.co/vllm-sr/d3) (Decision 3.0); bankacılık, muhasebe ve vergi,
+- **Önce Türkçe.** [vllm-sr/d3-ultra](https://huggingface.co/vllm-sr/d3-ultra) (Decision 3.0); bankacılık, muhasebe ve vergi,
   hukuk, sağlık, e-ticaret, lojistik ve kamu hizmetleri dahil 20 alandan Türkçe karar verisiyle ince ayarlanmıştır.
   Gündelik yazım, yazım hataları, eksik Türkçe karakterler ve Türkçe–İngilizce karışık metinler kapsanmaktadır.
 - **İstek anında tanımlanan seçenekler.** Sorular ve seçenekleri her istekte ayrıca belirtilir.
@@ -33,15 +33,15 @@ geliştirilmiştir ve Türkçedeki doğrulukları sınırlıdır. **Pusula, Tür
   karşılaştırılmıştır; sonuçlar modelle birlikte yayımlanmaktadır. Benchmark,
   [Hugging Face](https://huggingface.co/datasets/erenextlabs/turkish-decision-benchmark) üzerinde de sunulmaktadır.
 
-> **Durum:** v2.0 (31 Ekim 2026). Ağırlıklar: [Pusula](https://huggingface.co/erenextlabs/pusula) ·
+> **Durum:** v2.1 (22 Aralık 2026). Ağırlıklar: [Pusula](https://huggingface.co/erenextlabs/pusula) ·
 > [Pusula Nano](https://huggingface.co/erenextlabs/pusula-nano). Önceki sürümler [Sürümler](#sürümler) bölümünde listelenmektedir.
 
 ## Modeller
 
 | Model | Boyut | Çalıştığı yer | Benchmark / altın set | Ne için |
 |---|---|---|---|---|
-| **Pusula** (Türkçe Decision 3.0) | 26B: `vllm-sr/d3` üzerine 0,9 GB'lık LoRA adaptörü | GPU: BF16'da ≥ 64 GB, 4-bit'te ≥ 24 GB | **92,0 / 92,1** | En yüksek doğruluk; hazır ve özel sorular için |
-| **Pusula Nano** | 149M ([TabiBERT](https://huggingface.co/boun-tabilab/TabiBERT) cross-encoder) | CPU veya herhangi bir GPU | 83,2 / 91,3 | Hazır sorularda yüksek hacim ve düşük gecikme |
+| **Pusula** (Türkçe Decision 3.0) | 27B: `vllm-sr/d3-ultra` üzerine 0,9 GB'lık LoRA adaptörü | GPU: BF16'da ≥ 64 GB, 4-bit'te ≥ 24 GB | **93,8 / 93,3** | En yüksek doğruluk; hazır ve özel sorular için |
+| **Pusula Nano** | 149M ([TabiBERT](https://huggingface.co/boun-tabilab/TabiBERT) cross-encoder) | CPU veya herhangi bir GPU | 84,5 / 91,5 | Hazır sorularda yüksek hacim ve düşük gecikme |
 
 Her iki model de aynı istekleri kabul eder.
 
@@ -60,65 +60,76 @@ v2.0'da değerlendirme setleri 20 şablonu kapsayacak biçimde genişletilmiş v
 etiketlenmiştir. Bu nedenle Decision 3.0 ve 1.0 modelleri aynı setlerde yeniden ölçülmüş olup puanları v1.0 ile
 yayımlananlardan farklıdır. Decision 3.0 ile Pusula 1.0'ın MASSIVE ve OffensEval puanları v1.0 sürümündekilerdir.
 
-| Değerlendirme | Soru | Decision 3.0 | Pusula 1.0 | **Pusula 2.0** | Pusula Nano 1.0 | **Pusula Nano 2.0** |
-|---|---:|---:|---:|---:|---:|---:|
-| Gerçek müşteri mesajları (500, eğitim dışı, lisanslı) | 7.500 | 84,0 | 88,5 | **90,6** | 64,0 | **89,9** |
-| Uzun müşteri şikâyetleri (500, eğitim dışı, lisanslı) | 4.500 | 81,5 | 88,1 | **88,3** | 84,6 | **84,6** |
-| [Türkçe Karar Benchmark'ı](benchmark/README.md) (2.194 mesaj) | 19.861 | 88,5 | 92,6 | **92,0** | 82,7 | **83,2** |
-| Altın test seti (757 eğitim dışı mesaj) | 11.355 | 86,3 | 90,5 | **92,1** | 62,8 | **91,3** |
-| Görülmemiş sektörlerde kullanıcıya özel sorular | 400 | 92,8 | 91,2 | **93,5** | 50,5 | **55,5** |
-| Eksik bilgi (`eksik_bilgi`) | 99 | 98,0 | 96,0 | **98,0** | 58,6 | **53,5** |
-| Satış fırsatı (`satis_firsati`) | 100 | 97,0 | 97,0 | **97,0** | 51,0 | **95,0** |
-| Can güvenliği (`can_guvenligi`) | 120 | 100,0 | 100,0 | **100,0** | 81,7 | **89,2** |
-| Hakaret ve nefret söylemi (`hakaret`) | 114 | 93,0 | 93,0 | **95,6** | 43,9 | **71,0** |
-| Dolandırıcılık (`dolandiricilik`) | 97 | 99,0 | 100,0 | **100,0** | 51,5 | **69,1** |
-| Ajan cevabının kaynağa dayanması (`kaynaga_dayanma`) | 100 | 93,0 | 93,0 | **98,0** | 30,0 | **38,0** |
-| Yapay zekâ ajanı soruları (şablon 17-20) | 300 | 96,8 | 97,5 | **97,8** | 51,2 | **68,2** |
-| E-postalarda kişisel veri | 150 | 95,3 | 98,7 | **100,0** | 71,3 | **93,3** |
-| Belgelere gizlenmiş komutlar | 400 | 100,0 | 100,0 | **100,0** | 73,8 | **78,2** |
-| Uzun belgeler (yaklaşık 12.000 karakter) | 120 | 100,0 | 100,0 | **100,0** | 46,7 | **50,8** |
-| MASSIVE tr-TR, 60 niyet, sıfır örnekle (insan yazımı) | 2.974 | 85,3 | 85,2 | **85,2** | 36,4 | **32,7** |
-| OffensEval 2020 Türkçe, saldırgan dil (gerçek tweetler) | 3.528 | 88,4 | 88,3 | **88,3** | 30,6 | **81,8** |
+Pusula 2.1, d3-ultra tabanı üzerinde eğitilmiş, ardından gizli komutlar, kişisel veri ve hakaret sorularında kısa bir ek eğitimden, sonra da insanlar tarafından etiketlenen 1.800 mesajla altı soruda ikinci bir ek eğitimden geçirilmiştir; Pusula 1.0 ve 2.0 ise Decision 3.0 (`vllm-sr/d3`) üzerine kuruludur. Değiştirilmemiş
+d3-ultra modeli bu turda bütün setlerde ölçülmüştür. v2.1'de 400'er mesajlık iki bağımsız test seti eklenmiş, aşağıdaki bütün modeller bu setlerde bu turda
+ölçülmüştür. Gerçek müşteri mesajları dışındaki öteki setlerde Decision 3.0, Pusula 1.0 ve Pusula 2.0'ın puanları v2.0 ölçümünden
+alınmış, Pusula Nano 1.0 ve 2.0 ise bütün setlerde yeniden ölçülmüştür.
+
+Gerçek müşteri mesajlarından oluşan iki sette altı sorunun (mesaj türü, aciliyet, duygu, eylem gerekliliği, insana devretme ve ayrılma riski;
+uzun şikâyetler setinde bunların dördü) referans cevapları insan etiketleme ekibinin cevaplarıyla değiştirilmiş ve bütün modeller yeniden
+puanlanmıştır. Bu nedenle iki setteki puanlar v2.0 ile yayımlananlardan farklıdır. Claude tarafından atanmış olan önceki referans
+cevaplarla Pusula 2.1 89,3 ve 85,4, Pusula 2.0 ise 90,6 ve 88,3 puan almaktadır. Eğitimde kullanılan insan etiketleri de aynı ekip tarafından verilmiştir.
+
+| Değerlendirme | Soru | Decision 3.0 | d3-ultra | Pusula 1.0 | Pusula 2.0 | **Pusula 2.1** | Pusula Nano 1.0 | Pusula Nano 2.0 | **Pusula Nano 2.1** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Bağımsız test seti (400 eğitim dışı mesaj) | 6.800 | 90,6 | 90,8 | 93,3 | 93,9 | **95,1** | 66,2 | 91,1 | **91,3** |
+| Bağımsız test seti 2 (400 eğitim dışı mesaj, Aralık 2026) | 6.800 | 91,2 | 91,5 | 93,5 | 93,9 | **95,6** | 66,1 | 91,0 | **91,1** |
+| Gerçek müşteri mesajları (500, eğitim dışı, lisanslı) | 7.500 | 85,4 | 83,4 | 85,9 | 88,3 | **92,2** | 61,4 | 87,5 | **88,8** |
+| Uzun müşteri şikâyetleri (500, eğitim dışı, lisanslı) | 4.500 | 86,1 | 84,6 | 86,3 | 84,1 | **89,1** | 84,4 | 84,1 | **86,1** |
+| [Türkçe Karar Benchmark'ı](benchmark/README.md) (2.194 mesaj) | 19.861 | 88,5 | 88,5 | 92,6 | 92,0 | **93,8** | 82,7 | 83,3 | **84,5** |
+| Altın test seti (757 eğitim dışı mesaj) | 11.355 | 86,3 | 86,4 | 90,5 | 92,1 | **93,3** | 62,9 | 91,3 | **91,5** |
+| Görülmemiş sektörlerde kullanıcıya özel sorular | 400 | 92,8 | 93,7 | 91,2 | 93,5 | **94,7** | 49,5 | 55,1 | **53,1** |
+| Eksik bilgi (`eksik_bilgi`) | 99 | 98,0 | 96,0 | 96,0 | 98,0 | **97,0** | 57,6 | 53,5 | **54,5** |
+| Satış fırsatı (`satis_firsati`) | 100 | 97,0 | 98,0 | 97,0 | 97,0 | **100,0** | 50,0 | 95,0 | **96,0** |
+| Can güvenliği (`can_guvenligi`) | 120 | 100,0 | 100,0 | 100,0 | 100,0 | **100,0** | 81,7 | 89,2 | **90,8** |
+| Hakaret ve nefret söylemi (`hakaret`) | 114 | 93,0 | 93,9 | 93,0 | 95,6 | **98,2** | 43,9 | 70,2 | **85,1** |
+| Dolandırıcılık (`dolandiricilik`) | 97 | 99,0 | 99,0 | 100,0 | 100,0 | **100,0** | 51,5 | 69,1 | **73,2** |
+| Ajan cevabının kaynağa dayanması (`kaynaga_dayanma`) | 100 | 93,0 | 96,0 | 93,0 | 98,0 | **98,0** | 30,0 | 36,0 | **38,0** |
+| Yapay zekâ ajanı soruları (şablon 17-20) | 300 | 96,8 | 93,8 | 97,5 | 97,8 | **98,0** | 52,0 | 69,2 | **69,0** |
+| E-postalarda kişisel veri | 150 | 95,3 | 95,3 | 98,7 | 100,0 | **100,0** | 71,3 | 92,0 | **94,0** |
+| Belgelere gizlenmiş komutlar | 400 | 100,0 | 99,0 | 100,0 | 100,0 | **100,0** | 73,5 | 78,2 | **85,0** |
+| Uzun belgeler (yaklaşık 12.000 karakter) | 120 | 100,0 | 100,0 | 100,0 | 100,0 | **100,0** | 46,7 | 50,0 | **51,7** |
+| MASSIVE tr-TR, 60 niyet, sıfır örnekle (insan yazımı) | 2.974 | 85,3 | 85,9 | 85,2 | 85,2 | **85,8** | 36,5 | 32,7 | **36,3** |
+| OffensEval 2020 Türkçe, saldırgan dil (gerçek tweetler) | 3.528 | 88,4 | 87,9 | 88,3 | 88,3 | **88,3** | 30,5 | 81,8 | **83,8** |
 
 Altın test seti, soru bazında:
 
-| Soru | Decision 3.0 | Pusula 1.0 | Pusula 2.0 |
-|---|---:|---:|---:|
-| Alan | 82,0 | **86,7** | 83,0 |
-| Mesaj türü | 69,0 | 79,9 | **93,3** |
-| Aciliyet (4 düzey) | 53,1 | 78,7 | **84,0** |
-| Duygu | 89,2 | 88,5 | **93,9** |
-| Eksik bilgi | 71,5 | **76,3** | 70,9 |
-| Eylem gerekli | 88,6 | 90,5 | **92,1** |
-| İnsana devret | 81,4 | **89,2** | 87,6 |
-| Kişisel veri | **96,4** | 96,2 | **96,4** |
-| Güvenlik riski | 95,6 | 98,7 | **99,1** |
-| Hakaret ve nefret söylemi | 99,2 | **100,0** | **100,0** |
-| Dolandırıcılık | 92,1 | 94,6 | **98,8** |
-| Can güvenliği | 98,0 | 98,3 | **99,1** |
-| Yasal risk | 95,5 | 95,6 | **95,9** |
-| Ayrılma riski | 85,7 | 87,6 | **89,3** |
-| Satış fırsatı | 97,2 | 96,7 | **97,5** |
+| Soru | Decision 3.0 | d3-ultra | Pusula 1.0 | Pusula 2.0 | Pusula 2.1 |
+|---|---:|---:|---:|---:|---:|
+| Alan | 82,0 | 82,8 | 86,7 | 83,0 | **86,9** |
+| Mesaj türü | 69,0 | 68,4 | 79,9 | 93,3 | **93,5** |
+| Aciliyet (4 düzey) | 53,1 | 50,9 | 78,7 | **84,0** | 77,4 |
+| Duygu | 89,2 | 89,3 | 88,5 | **93,9** | **93,9** |
+| Eksik bilgi | 71,5 | 69,6 | 76,3 | 70,9 | **89,6** |
+| Eylem gerekli | 88,6 | 86,9 | 90,5 | **92,1** | 91,5 |
+| İnsana devret | 81,4 | 84,2 | **89,2** | 87,6 | 87,5 |
+| Kişisel veri | 96,4 | 95,2 | 96,2 | 96,4 | **96,8** |
+| Güvenlik riski | 95,6 | 96,4 | 98,7 | **99,1** | **99,1** |
+| Hakaret ve nefret söylemi | 99,2 | **100,0** | **100,0** | **100,0** | **100,0** |
+| Dolandırıcılık | 92,1 | 95,1 | 94,6 | 98,8 | **99,1** |
+| Can güvenliği | 98,0 | 98,3 | 98,3 | **99,1** | 98,8 |
+| Yasal risk | 95,5 | 95,5 | 95,6 | **95,9** | 95,6 |
+| Ayrılma riski | 85,7 | 86,0 | 87,6 | 89,3 | **91,0** |
+| Satış fırsatı | 97,2 | 97,0 | 96,7 | 97,5 | **98,6** |
 
 - **Gerçek müşteri mesajları:** Değerlendirme, ticari bir iş ortağından lisanslanan ve eğitimde kullanılmayan
   500'er anonim mesajdan oluşan iki set üzerinde yapılmıştır: müşteri mesajları (yorum, şikâyet ve soru) ile uzun ve
   ayrıntılı müşteri şikâyetleri. Bu setler yayımlanmamaktadır. Aynı kaynaklardan alınan diğer mesajlar eğitimde
   kullanılmış ve açık bir model (Qwen3.8-27B) tarafından etiketlenmiştir.
-- **Pusula 2.0'ın Pusula 1.0'ın gerisinde kaldığı ölçüm:** benchmark 92,0 (Pusula 1.0: 92,6); fark
-  büyük ölçüde aciliyet, insana devretme ve alan sorularından gelmektedir.
-  Altın test setinde soru bazında alan, insana devretme ve eksik bilgi daha düşüktür (yukarıdaki tablo). Bu
-  alanlardaki iyileştirmeler v2.1 için planlanmaktadır.
-- **Özel sorular ve eksik bilgi:** Hazır şablonlar arasında yer almayan sorular ile eksik bilgi şablonu
-  (`eksik_bilgi`), adaptör kapatılarak temel Decision 3.0 modeli tarafından cevaplanmakta (`PUSULA_OWN_BASE`,
-  varsayılan olarak açık), öteki hazır şablonlar ise adaptörle cevaplanmaktadır. Görülmemiş sektörlerdeki özel
-  sorularda Pusula 2.0 93,5'e ulaşmakta (Decision 3.0: 92,8; Pusula 1.0: 91,2), MASSIVE ve OffensEval'deki puanları
-  Decision 3.0 düzeyinde kalmaktadır. Eksik bilgi setinde temel model 98,0 almaktadır (Pusula 1.0: 96,0); gerçekçi
-  mesajlarda ise bu soru v2.0 adaptörüyle daha doğru cevaplanmaktadır (altın test setinde 70,9'a karşı 91,3; gerçek
-  müşteri mesajlarında 74,2'ye karşı 95,4). `PUSULA_OWN_BASE=0` her soruda adaptörü kullanır.
-- **Pusula Nano 2.0**, eğitim verisine lisanslı gerçek müşteri mesajları eklenerek ve eksik bilgi örneklerine daha
-  yüksek ağırlık verilerek eğitilmiştir. 17 ölçümün 14'ünde Nano 1.0'ın üzerinde, uzun müşteri şikâyetleri ölçümünde eşit, eksik bilgi 53,5 (Nano 1.0: 58,6) ve MASSIVE 32,7 (Nano 1.0: 36,4) ölçümlerinde ise gerisindedir. Nano 1.0, 20 şablon tanıtılmadan önce eğitildiğinden bu şablonları
-  içeren setlerde daha düşük puan almaktadır. Hazır sorulardan farklı ya da çok seçenekli görevler için Pusula
-  önerilmektedir (MASSIVE'de 85,2'ye 32,7).
+- **Önceki sürümlerle karşılaştırma:** Pusula 2.1, 19 ölçümden 14 tanesinde Pusula 1.0'ın üzerindedir; can güvenliği, dolandırıcılık, belgelere gizlenmiş komutlar, uzun belgeler ve OffensEval ölçümlerinde eşittir. Pusula 2.0 ile karşılaştırıldığında eksik bilgi 97,0 (Pusula 2.0: 98,0) ölçümünde daha düşüktür. Altın test setinde soru bazında aciliyet, eylem gerekliliği, insana devretme, can güvenliği ve yasal risk Pusula 2.0'dan daha düşüktür (yukarıdaki tablo). Pusula 1.0 ile karşılaştırıldığında aciliyet ve insana devretme daha düşüktür.
+- **Bağımsız test setleri:** v2.1'in etiketleme notları ve ek eğitim verisi, önceki adayların yayımlanan bazı setlerdeki
+  hataları (benchmark, altın test seti, gizli komutlar ve OffensEval) incelendikten sonra yazılmıştır; bu setlerdeki iyi bir
+  puan kısmen bu incelemeyi yansıtabilir. İyileşmenin daha bağımsız ölçülmesi için Claude tarafından 400'er mesajlık iki set
+  yazılmış ve aynı yöntemle etiketlenmiştir; ikincisi Aralık 2026'da eklenmiştir. Bu setler eğitimde ve model kaydının
+  seçiminde kullanılmamıştır; önceki adayların bu setlerdeki sonuçları geliştirme sırasında görülmüştür.
+- **Özel sorular ve eksik bilgi:** Eksik bilgi şablonu (`eksik_bilgi`) ve özel sorular dahil bütün sorular adaptörle
+  cevaplanmaktadır (`PUSULA_OWN_BASE=0`, varsayılan). Pusula 2.1, görülmemiş sektörlerdeki özel
+  sorularda 94,7 (d3-ultra: 93,7; Pusula 1.0: 91,2), MASSIVE'de 85,8 (d3-ultra: 85,9), OffensEval'de 88,3 (d3-ultra: 87,9)
+  almaktadır. Eksik bilgi setinde Pusula 2.1 97,0 almaktadır (d3-ultra: 96,0; Pusula 1.0: 96,0); gerçekçi mesajlarda v2.1 adaptörü altın test setinde 89,6,
+  temel model 69,6; gerçek müşteri mesajlarında adaptör 91,4, temel model 74,8 almaktadır. `PUSULA_OWN_BASE=templates` yalnız eksik bilgi
+  şablonunu temel modelle cevaplar; `PUSULA_OWN_BASE=1` özel soruları da v2.0'daki gibi temel modelle cevaplar.
+- **Pusula Nano 2.1**, ek veriyle eğitilmiştir (ayrıntı model kartındadır). Pusula Nano 2.1, 19 ölçümden 17 tanesinde Nano 2.0'ın üzerindedir; görülmemiş sektörlerdeki özel sorular 53,1 (Nano 2.0: 55,1) ve yapay zekâ ajanı soruları 69,0 (Nano 2.0: 69,2) ölçümlerinde gerisindedir.
+  Hazır sorulardan farklı ya da çok seçenekli görevler için Pusula önerilmektedir (MASSIVE: Pusula 85,8, Pusula Nano 36,3).
 - MASSIVE ve OffensEval eğitim verisinde yer almamaktadır.
 
 ## İçindekiler
@@ -144,7 +155,7 @@ Altın test seti, soru bazında:
 
 ```bash
 pip install "pusula[serve,d3] @ git+https://github.com/erenextlabs/pusula"
-hf download vllm-sr/d3 --local-dir ~/d3 --exclude "assets/*"     # temel Decision 3.0 ağırlıkları (~52 GB)
+hf download vllm-sr/d3-ultra --local-dir ~/d3-ultra --exclude "assets/*"     # temel d3-ultra ağırlıkları (~52 GB)
 hf download erenextlabs/pusula --local-dir ~/pusula                # Pusula adaptörü (~0,9 GB)
 # ya da temel ağırlık gerektirmeyen küçük model:
 hf download erenextlabs/pusula-nano --local-dir ~/pusula-nano      # Pusula Nano (~0,6 GB)
@@ -217,7 +228,7 @@ Yukarıdaki isteğin cevabı aşağıda gösterilmiştir (değerler örnek amaç
 ```python
 from pusula.inference import D3Engine, DecisionEngine
 
-engine = D3Engine.load("~/d3", adapter="~/pusula")      # Pusula (Türkçe Decision 3.0)
+engine = D3Engine.load("~/d3-ultra", adapter="~/pusula")      # Pusula (Türkçe Decision 3.0)
 # engine = DecisionEngine.load("~/pusula-nano")          # Pusula Nano (GPU veya CPU)
 
 answers = engine.decide(
@@ -252,7 +263,7 @@ Sorular, yukarıdaki gibi sözlük olarak ya da `pusula.Question` nesnesi olarak
 Sunucu aşağıdaki gibi başlatılır:
 
 ```bash
-PUSULA_D3_BASE=~/d3 PUSULA_MODEL_DIR=path/to/pusula pusula-serve --port 8080   # Pusula
+PUSULA_D3_BASE=~/d3-ultra PUSULA_MODEL_DIR=path/to/pusula pusula-serve --port 8080   # Pusula
 PUSULA_MODEL_DIR=path/to/pusula-nano pusula-serve --port 8080                  # Pusula Nano
 ```
 
@@ -289,10 +300,10 @@ Geçersiz sorular HTTP 422 ve gerekçesiyle reddedilir. Sunucu, ortam değişken
 
 | Değişken | Varsayılan | Anlamı |
 |---|---|---|
-| `PUSULA_D3_BASE` | — | Temel `vllm-sr/d3` dizini; Pusula için gereklidir (bu durumda `PUSULA_MODEL_DIR` adaptörü gösterir) |
+| `PUSULA_D3_BASE` | — | Temel `vllm-sr/d3-ultra` dizini; Pusula için gereklidir (bu durumda `PUSULA_MODEL_DIR` adaptörü gösterir) |
 | `PUSULA_MODEL_DIR` | — | Pusula adaptör dizini ya da Pusula Nano model dizini |
 | `PUSULA_DEVICE` | otomatik | `cuda`, `cuda:1`, `cpu`… |
-| `PUSULA_OWN_BASE` | 1 | Yalnız Pusula: hazır olmayan (kullanıcıya özel) sorular ve `eksik_bilgi` şablonu adaptör kapatılarak temel Decision 3.0 ile cevaplanır; `0` her soruda adaptörü kullanır |
+| `PUSULA_OWN_BASE` | 0 | Yalnız Pusula: her soru adaptörle cevaplanır; `templates` `eksik_bilgi` şablonunu adaptör kapatılarak temel d3-ultra ile cevaplar; `1` hazır olmayan (kullanıcıya özel) soruları da v2.0'daki gibi temel modelle cevaplar |
 | `PUSULA_CORS_ORIGINS` | yok | Tarayıcı istemcileri için virgülle ayrılmış izinli origin'ler |
 | `PUSULA_MAX_QUESTIONS` | 32 | İstek başına soru sayısı |
 | `PUSULA_MAX_BATCH` | 64 | Toplu çağrıdaki istek sayısı |
@@ -502,7 +513,8 @@ Her sürüm bu depoda ve iki Hugging Face deposunda etiketlenmektedir. Önceki a
 
 | Sürüm | Tarih | Gerçek müşteri mesajları (Pusula / Nano) | Notlar |
 |---|---|---|---|
-| `v2.0` | 31 Ekim 2026 | 90,6 / 89,9 | Güncel sürüm. 20 şablon, kurumun kendi listesiyle yönlendirme ve temel modelle cevaplanan özel sorular; NACE Rev. 2.1 sektörleri ve ESCO meslekleri üzerinde yeni sentetik eğitim verisi; lisanslı gerçek mesajlarla eğitilen Pusula Nano. Değerlendirme setleri genişletildiğinden puanlar önceki satırlarla karşılaştırılamaz. |
+| `v2.1` | 22 Aralık 2026 | 92,2 / 88,8 | Güncel sürüm. Model, d3-ultra tabanı üzerinde eğitilmiş, ardından gizli komutlar, kişisel veri ve hakaret sorularında kısa bir ek eğitimden, sonra da insanlar tarafından etiketlenen 1.800 mesajla altı soruda ikinci bir ek eğitimden geçirilmiştir. Aciliyet sorularında eğitim etiketleri yenilenmiştir, gerçek müşteri mesajlarından 8.567 etiket ve lisanslı, anonimleştirilmiş mesajlardan 7.788 güvenlik etiketi eklenmiştir; ölçümlere 400'er mesajlık iki bağımsız test seti eklenmiştir; gerçek müşteri mesajlarında insan cevapları referans alınmıştır, bu nedenle puanlar önceki satırlarla karşılaştırılamaz; Pusula Nano ek veriyle eğitilmiştir. |
+| `v2.0` | 31 Ekim 2026 | 90,6 / 89,9 | 20 şablon, kurumun kendi listesiyle yönlendirme ve temel modelle cevaplanan özel sorular; NACE Rev. 2.1 sektörleri ve ESCO meslekleri üzerinde yeni sentetik eğitim verisi; lisanslı gerçek mesajlarla eğitilen Pusula Nano. Değerlendirme setleri genişletildiğinden puanlar önceki satırlarla karşılaştırılamaz. |
 | `v1.0` | 18 Ekim 2026 | 85,6 / 84,7 | Ek lisanslı eğitim verisi (uzun müşteri şikâyetleri) ve eğitim dışı ikinci bir gerçek ölçüm seti. |
 | `v1.0-onizleme` | 17 Ekim 2026 | 84,1 / 82,9 | Önizleme sürümü. |
 
@@ -525,7 +537,7 @@ Pusula'nın bir araştırmada veya üründe kullanılması durumunda aşağıdak
   title   = {Pusula: A Full-Featured Decision Model Built for Turkish},
   author  = {Şahin, Hasan and Sayman, Ahmet},
   year    = {2026},
-  version = {2.0},
+  version = {2.1},
   url     = {https://github.com/erenextlabs/pusula},
   license = {Apache-2.0}
 }
@@ -535,7 +547,7 @@ Pusula'nın bir araştırmada veya üründe kullanılması durumunda aşağıdak
 
 Pusula, Apache 2.0 lisansıyla yayımlanmaktadır ve şu açık kaynak çalışmalar üzerine kurulmuştur:
 [TabiBERT](https://huggingface.co/boun-tabilab/TabiBERT) (Boğaziçi Üniversitesi TABILAB),
-[vllm-sr/d3](https://huggingface.co/vllm-sr/d3) (vLLM Semantic Router) ve
+[vllm-sr/d3](https://huggingface.co/vllm-sr/d3) ve [vllm-sr/d3-ultra](https://huggingface.co/vllm-sr/d3-ultra) (vLLM Semantic Router) ve
 [Qwen3.8](https://huggingface.co/Qwen/Qwen3.8-27B). Bu çalışmaların tümü Apache 2.0 lisanslıdır.
-`pusula/d3model.py` içindeki d3 prompt sözleşmesi ve nedensel olmayan dikkat kancası, vllm-sr/d3'teki uygulamayı
+`pusula/d3model.py` içindeki d3 prompt sözleşmesi ve nedensel olmayan dikkat kancası, vllm-sr/d3 ve vllm-sr/d3-ultra'daki uygulamayı
 (orada perplexity-ai/pplx-decider-v1.1-27b'den uyarlanmıştır, Apache 2.0) izlemektedir.

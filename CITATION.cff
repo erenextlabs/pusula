@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If Pusula is used in research or in a product, please cite it as below."
 title: "Pusula: A Full-Featured Decision Model Built for Turkish"
 abstract: >-
-  Pusula is a Turkish decision model family: Pusula (a Turkish-trained LoRA adapter on vllm-sr/d3) and Pusula Nano
+  Pusula is a Turkish decision model family: Pusula (a Turkish-trained LoRA adapter on vllm-sr/d3-ultra) and Pusula Nano
   (a TabiBERT cross-encoder).
 type: software
 authors:
@@ -15,8 +15,8 @@ authors:
 repository-code: "https://github.com/erenextlabs/pusula"
 url: "https://erenextlabs.github.io/pusula/"
 license: Apache-2.0
-version: "2.0"
-date-released: "2026-10-31"
+version: "2.1"
+date-released: "2026-12-22"
 keywords:
   - turkish
   - decision model

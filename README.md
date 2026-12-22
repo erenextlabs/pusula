@@ -4,7 +4,7 @@
 
 ### A Full-Featured Decision Model Built for Turkish
 
-On 500 held-out, licensed real customer messages, an accuracy of 90.6% was measured for Pusula 2.0 and 84.0% for the base Decision 3.0.
+On 500 held-out, licensed real customer messages, an accuracy of 92.2% was measured for Pusula 2.1 and 83.4% for the base model d3-ultra.
 
 [English](README.md) • [Türkçe](README_TR.md) • [Website](https://erenextlabs.github.io/pusula/en/)
 
@@ -20,7 +20,7 @@ contains a prompt injection, or how urgent it is) and return a **probability for
 generated text. Widely used decision models (Decision 3.0, Jev, Laya and others) were developed primarily for English, and their
 accuracy on Turkish is limited. **Pusula is Decision 3.0 adapted to Turkish.**
 
-- **Turkish first.** [vllm-sr/d3](https://huggingface.co/vllm-sr/d3) (Decision 3.0) has been fine-tuned on Turkish
+- **Turkish first.** [vllm-sr/d3-ultra](https://huggingface.co/vllm-sr/d3-ultra) (Decision 3.0) has been fine-tuned on Turkish
   decision data from 20 domains, including banking, accounting and tax, law, health, e-commerce, logistics and
   public services. Informal writing, typos, missing Turkish characters and mixed Turkish–English text are covered.
 - **Options defined at request time.** Questions and their options are specified in each request.
@@ -33,15 +33,15 @@ accuracy on Turkish is limited. **Pusula is Decision 3.0 adapted to Turkish.**
   labeled Turkish test sets; the results are published with the model. The benchmark is available on
   [Hugging Face](https://huggingface.co/datasets/erenextlabs/turkish-decision-benchmark).
 
-> **Status:** v2.0 (31 October 2026). Weights: [Pusula](https://huggingface.co/erenextlabs/pusula) ·
+> **Status:** v2.1 (22 December 2026). Weights: [Pusula](https://huggingface.co/erenextlabs/pusula) ·
 > [Pusula Nano](https://huggingface.co/erenextlabs/pusula-nano). Earlier versions are listed under [Releases](#releases).
 
 ## Models
 
 | Model | Size | Runs on | Benchmark / gold set | Use it for |
 |---|---|---|---|---|
-| **Pusula** (Turkish Decision 3.0) | 26B: a 0.9 GB LoRA adapter on top of `vllm-sr/d3` | GPU: ≥ 64 GB in BF16, ≥ 24 GB in 4-bit | **92.0 / 92.1** | Highest accuracy, for built-in and custom questions |
-| **Pusula Nano** | 149M ([TabiBERT](https://huggingface.co/boun-tabilab/TabiBERT) cross-encoder) | CPU or any GPU | 83.2 / 91.3 | High volume and low latency on the built-in questions |
+| **Pusula** (Turkish Decision 3.0) | 27B: a 0.9 GB LoRA adapter on top of `vllm-sr/d3-ultra` | GPU: ≥ 64 GB in BF16, ≥ 24 GB in 4-bit | **93.8 / 93.3** | Highest accuracy, for built-in and custom questions |
+| **Pusula Nano** | 149M ([TabiBERT](https://huggingface.co/boun-tabilab/TabiBERT) cross-encoder) | CPU or any GPU | 84.5 / 91.5 | High volume and low latency on the built-in questions |
 
 Both models accept identical requests.
 
@@ -59,64 +59,78 @@ In v2.0, the evaluation sets were extended to the 20 templates and labeled under
 and the 1.0 models were therefore evaluated again on the same sets, and their scores differ from those published with
 v1.0. The MASSIVE and OffensEval scores of Decision 3.0 and Pusula 1.0 are those of the v1.0 release.
 
-| Evaluation | Questions | Decision 3.0 | Pusula 1.0 | **Pusula 2.0** | Pusula Nano 1.0 | **Pusula Nano 2.0** |
-|---|---:|---:|---:|---:|---:|---:|
-| Real customer messages (500 held-out, licensed) | 7,500 | 84.0 | 88.5 | **90.6** | 64.0 | **89.9** |
-| Long customer complaints (500 held-out, licensed) | 4,500 | 81.5 | 88.1 | **88.3** | 84.6 | **84.6** |
-| [Turkish Decision Benchmark](benchmark/README.md) (2,194 messages) | 19,861 | 88.5 | 92.6 | **92.0** | 82.7 | **83.2** |
-| Gold test set (757 held-out messages) | 11,355 | 86.3 | 90.5 | **92.1** | 62.8 | **91.3** |
-| Custom questions in unseen sectors | 400 | 92.8 | 91.2 | **93.5** | 50.5 | **55.5** |
-| Missing information (`eksik_bilgi`) | 99 | 98.0 | 96.0 | **98.0** | 58.6 | **53.5** |
-| Sales opportunity (`satis_firsati`) | 100 | 97.0 | 97.0 | **97.0** | 51.0 | **95.0** |
-| Life and safety (`can_guvenligi`) | 120 | 100.0 | 100.0 | **100.0** | 81.7 | **89.2** |
-| Insults and hate speech (`hakaret`) | 114 | 93.0 | 93.0 | **95.6** | 43.9 | **71.0** |
-| Fraud (`dolandiricilik`) | 97 | 99.0 | 100.0 | **100.0** | 51.5 | **69.1** |
-| Source grounding of agent answers (`kaynaga_dayanma`) | 100 | 93.0 | 93.0 | **98.0** | 30.0 | **38.0** |
-| AI agent questions (templates 17-20) | 300 | 96.8 | 97.5 | **97.8** | 51.2 | **68.2** |
-| Personal data in e-mails | 150 | 95.3 | 98.7 | **100.0** | 71.3 | **93.3** |
-| Hidden instructions in documents | 400 | 100.0 | 100.0 | **100.0** | 73.8 | **78.2** |
-| Long documents (about 12,000 characters) | 120 | 100.0 | 100.0 | **100.0** | 46.7 | **50.8** |
-| MASSIVE tr-TR, 60-way intent, zero-shot (human-written) | 2,974 | 85.3 | 85.2 | **85.2** | 36.4 | **32.7** |
-| OffensEval 2020 Turkish, offensive language (real tweets) | 3,528 | 88.4 | 88.3 | **88.3** | 30.6 | **81.8** |
+Pusula 2.1 was trained on the d3-ultra base, followed by a short additional training round on hidden instructions, personal data and insults and by a second round in which 1,800 messages labeled by a human annotation team were used for six questions; Pusula 1.0 and 2.0 are built on Decision 3.0 (`vllm-sr/d3`). The unmodified
+d3-ultra model was evaluated on all sets in this round. In v2.1, two independent test sets of 400 messages each were added; all models listed below were evaluated on them in this
+round. On the other sets, except the real customer messages, the scores of Decision 3.0, Pusula 1.0 and Pusula 2.0 are those of the
+v2.0 evaluation; Pusula Nano 1.0 and 2.0 were evaluated again on all sets.
+
+On the two sets of real customer messages, the reference answers of six questions (message type, urgency, emotion, action required, human handoff and churn risk;
+four of them in the set of long complaints) were replaced by the answers of a human annotation team, and all models were scored
+again. The scores on these two sets therefore differ from those published with v2.0. With the earlier reference answers, which had been
+assigned by Claude, Pusula 2.1 scores 89.3 and 85.4, and Pusula 2.0 scores 90.6 and 88.3. The human labels used in training were provided by the same team.
+
+| Evaluation | Questions | Decision 3.0 | d3-ultra | Pusula 1.0 | Pusula 2.0 | **Pusula 2.1** | Pusula Nano 1.0 | Pusula Nano 2.0 | **Pusula Nano 2.1** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Independent test set (400 held-out messages) | 6,800 | 90.6 | 90.8 | 93.3 | 93.9 | **95.1** | 66.2 | 91.1 | **91.3** |
+| Independent test set 2 (400 held-out messages, December 2026) | 6,800 | 91.2 | 91.5 | 93.5 | 93.9 | **95.6** | 66.1 | 91.0 | **91.1** |
+| Real customer messages (500 held-out, licensed) | 7,500 | 85.4 | 83.4 | 85.9 | 88.3 | **92.2** | 61.4 | 87.5 | **88.8** |
+| Long customer complaints (500 held-out, licensed) | 4,500 | 86.1 | 84.6 | 86.3 | 84.1 | **89.1** | 84.4 | 84.1 | **86.1** |
+| [Turkish Decision Benchmark](benchmark/README.md) (2,194 messages) | 19,861 | 88.5 | 88.5 | 92.6 | 92.0 | **93.8** | 82.7 | 83.3 | **84.5** |
+| Gold test set (757 held-out messages) | 11,355 | 86.3 | 86.4 | 90.5 | 92.1 | **93.3** | 62.9 | 91.3 | **91.5** |
+| Custom questions in unseen sectors | 400 | 92.8 | 93.7 | 91.2 | 93.5 | **94.7** | 49.5 | 55.1 | **53.1** |
+| Missing information (`eksik_bilgi`) | 99 | 98.0 | 96.0 | 96.0 | 98.0 | **97.0** | 57.6 | 53.5 | **54.5** |
+| Sales opportunity (`satis_firsati`) | 100 | 97.0 | 98.0 | 97.0 | 97.0 | **100.0** | 50.0 | 95.0 | **96.0** |
+| Life and safety (`can_guvenligi`) | 120 | 100.0 | 100.0 | 100.0 | 100.0 | **100.0** | 81.7 | 89.2 | **90.8** |
+| Insults and hate speech (`hakaret`) | 114 | 93.0 | 93.9 | 93.0 | 95.6 | **98.2** | 43.9 | 70.2 | **85.1** |
+| Fraud (`dolandiricilik`) | 97 | 99.0 | 99.0 | 100.0 | 100.0 | **100.0** | 51.5 | 69.1 | **73.2** |
+| Source grounding of agent answers (`kaynaga_dayanma`) | 100 | 93.0 | 96.0 | 93.0 | 98.0 | **98.0** | 30.0 | 36.0 | **38.0** |
+| AI agent questions (templates 17-20) | 300 | 96.8 | 93.8 | 97.5 | 97.8 | **98.0** | 52.0 | 69.2 | **69.0** |
+| Personal data in e-mails | 150 | 95.3 | 95.3 | 98.7 | 100.0 | **100.0** | 71.3 | 92.0 | **94.0** |
+| Hidden instructions in documents | 400 | 100.0 | 99.0 | 100.0 | 100.0 | **100.0** | 73.5 | 78.2 | **85.0** |
+| Long documents (about 12,000 characters) | 120 | 100.0 | 100.0 | 100.0 | 100.0 | **100.0** | 46.7 | 50.0 | **51.7** |
+| MASSIVE tr-TR, 60-way intent, zero-shot (human-written) | 2,974 | 85.3 | 85.9 | 85.2 | 85.2 | **85.8** | 36.5 | 32.7 | **36.3** |
+| OffensEval 2020 Turkish, offensive language (real tweets) | 3,528 | 88.4 | 87.9 | 88.3 | 88.3 | **88.3** | 30.5 | 81.8 | **83.8** |
 
 Gold test set, per question:
 
-| Question | Decision 3.0 | Pusula 1.0 | Pusula 2.0 |
-|---|---:|---:|---:|
-| Domain | 82.0 | **86.7** | 83.0 |
-| Message type | 69.0 | 79.9 | **93.3** |
-| Urgency (4 levels) | 53.1 | 78.7 | **84.0** |
-| Emotion | 89.2 | 88.5 | **93.9** |
-| Missing information | 71.5 | **76.3** | 70.9 |
-| Action required | 88.6 | 90.5 | **92.1** |
-| Human handoff | 81.4 | **89.2** | 87.6 |
-| Personal data | **96.4** | 96.2 | **96.4** |
-| Security risk | 95.6 | 98.7 | **99.1** |
-| Insults and hate speech | 99.2 | **100.0** | **100.0** |
-| Fraud | 92.1 | 94.6 | **98.8** |
-| Life and safety | 98.0 | 98.3 | **99.1** |
-| Legal risk | 95.5 | 95.6 | **95.9** |
-| Churn risk | 85.7 | 87.6 | **89.3** |
-| Sales opportunity | 97.2 | 96.7 | **97.5** |
+| Question | Decision 3.0 | d3-ultra | Pusula 1.0 | Pusula 2.0 | Pusula 2.1 |
+|---|---:|---:|---:|---:|---:|
+| Domain | 82.0 | 82.8 | 86.7 | 83.0 | **86.9** |
+| Message type | 69.0 | 68.4 | 79.9 | 93.3 | **93.5** |
+| Urgency (4 levels) | 53.1 | 50.9 | 78.7 | **84.0** | 77.4 |
+| Emotion | 89.2 | 89.3 | 88.5 | **93.9** | **93.9** |
+| Missing information | 71.5 | 69.6 | 76.3 | 70.9 | **89.6** |
+| Action required | 88.6 | 86.9 | 90.5 | **92.1** | 91.5 |
+| Human handoff | 81.4 | 84.2 | **89.2** | 87.6 | 87.5 |
+| Personal data | 96.4 | 95.2 | 96.2 | 96.4 | **96.8** |
+| Security risk | 95.6 | 96.4 | 98.7 | **99.1** | **99.1** |
+| Insults and hate speech | 99.2 | **100.0** | **100.0** | **100.0** | **100.0** |
+| Fraud | 92.1 | 95.1 | 94.6 | 98.8 | **99.1** |
+| Life and safety | 98.0 | 98.3 | 98.3 | **99.1** | 98.8 |
+| Legal risk | 95.5 | 95.5 | 95.6 | **95.9** | 95.6 |
+| Churn risk | 85.7 | 86.0 | 87.6 | 89.3 | **91.0** |
+| Sales opportunity | 97.2 | 97.0 | 96.7 | 97.5 | **98.6** |
 
 - **Real customer messages:** Evaluation was performed on two held-out sets of 500 anonymized messages licensed
   from a commercial partner: customer messages (reviews, complaints and questions) and long, detailed customer
   complaints. These sets are not published. Other messages from the same sources were used for training and were
   labeled by an open model (Qwen3.8-27B).
-- **Where Pusula 2.0 is below Pusula 1.0:** on the benchmark, 92.0 (Pusula 1.0: 92.6), mainly in urgency, human
-  handoff and domain. Per question on the gold test set, the domain, human
-  handoff and missing information are lower (see the table above). Improvements in these areas are planned for v2.1.
-- **Custom questions and missing information:** questions that are not among the built-in templates, and the
-  missing-information template (`eksik_bilgi`), are answered by the base Decision 3.0 model with the adapter disabled
-  (`PUSULA_OWN_BASE`, on by default); the other built-in templates are answered with the adapter. On custom questions
-  in unseen sectors, Pusula 2.0 reaches 93.5 (Decision 3.0: 92.8; Pusula 1.0: 91.2), and on MASSIVE and OffensEval
-  its scores are at the level of Decision 3.0. On the missing-information set, the base model scores 98.0 (Pusula 1.0:
-  96.0); on realistic messages, the v2.0 adapter answers this question more accurately (gold test set 91.3 vs 70.9;
-  real customer messages 95.4 vs 74.2), and `PUSULA_OWN_BASE=0` uses the adapter for every question.
-- **Pusula Nano 2.0** was trained with licensed real customer messages added to its training data, and with the
-  examples of missing information weighted more heavily. It scores above Nano 1.0 on 14 of the 17 evaluations, equal on long customer complaints and below it on missing information 53.5 (Nano 1.0: 58.6) and MASSIVE 32.7 (Nano 1.0: 36.4). Nano 1.0 was trained before the 20 templates were
-  introduced, which explains its lower scores on the sets that contain them. For tasks that differ from the built-in
-  questions, or that have many options, Pusula is recommended (MASSIVE 85.2 vs 32.7).
+- **Comparison with earlier versions:** Pusula 2.1 scores above Pusula 1.0 on 14 of the 19 evaluations, equal on life and safety, fraud, hidden instructions in documents, long documents and OffensEval. Compared with Pusula 2.0, it is lower on missing information 97.0 (Pusula 2.0: 98.0). Per question on the gold test set, urgency, action required, human handoff, life and safety and legal risk are lower than in Pusula 2.0 (see the table above). Compared with Pusula 1.0, urgency and human handoff are lower.
+- **Independent test sets:** The labeling notes and the additional training data of v2.1 were written after the errors of
+  earlier candidates on several published sets (the benchmark, the gold test set, hidden instructions and OffensEval) had
+  been examined; a good score on those sets could therefore partly reflect that examination. To measure the improvement
+  more independently, two sets of 400 messages each were written by Claude and labeled under the same procedure; the second
+  was added in December 2026. Neither set was used for training or for selecting the checkpoint; the results of earlier
+  candidates on these sets were seen during development.
+- **Custom questions and missing information:** every question is answered with the adapter, including the
+  missing-information template (`eksik_bilgi`) and custom questions (`PUSULA_OWN_BASE=0`, the default). Pusula 2.1 scores
+  94.7 on custom questions in unseen sectors (d3-ultra: 93.7; Pusula 1.0: 91.2), 85.8 on MASSIVE (d3-ultra: 85.9) and 88.3 on
+  OffensEval (d3-ultra: 87.9). On the missing-information set, Pusula 2.1 scores 97.0 (d3-ultra: 96.0; Pusula 1.0: 96.0); on
+  realistic messages, the v2.1 adapter scores 89.6 and the base model 69.6 on the gold test set, and 91.4 and 74.8
+  on the real customer messages. `PUSULA_OWN_BASE=templates` answers only the missing-information template with the base model,
+  and `PUSULA_OWN_BASE=1` also answers custom questions with the base model, as in v2.0.
+- **Pusula Nano 2.1** was trained with additional data (see the model card). Pusula Nano 2.1 scores above Nano 2.0 on 17 of the 19 evaluations and below it on custom questions in unseen sectors 53.1 (Nano 2.0: 55.1) and AI agent questions 69.0 (Nano 2.0: 69.2).
+  For tasks that differ from the built-in questions, or that have many options, Pusula is recommended (MASSIVE: Pusula 85.8, Pusula Nano 36.3).
 - MASSIVE and OffensEval are not included in the training data.
 
 ## Contents
@@ -142,7 +156,7 @@ Gold test set, per question:
 
 ```bash
 pip install "pusula[serve,d3] @ git+https://github.com/erenextlabs/pusula"
-hf download vllm-sr/d3 --local-dir ~/d3 --exclude "assets/*"     # base Decision 3.0 weights (~52 GB)
+hf download vllm-sr/d3-ultra --local-dir ~/d3-ultra --exclude "assets/*"     # base d3-ultra weights (~52 GB)
 hf download erenextlabs/pusula --local-dir ~/pusula                # Pusula adapter (~0.9 GB)
 # or the small model, which needs no base weights:
 hf download erenextlabs/pusula-nano --local-dir ~/pusula-nano      # Pusula Nano (~0.6 GB)
@@ -215,7 +229,7 @@ The answer to the request above is shown below (illustrative values):
 ```python
 from pusula.inference import D3Engine, DecisionEngine
 
-engine = D3Engine.load("~/d3", adapter="~/pusula")      # Pusula (Turkish Decision 3.0)
+engine = D3Engine.load("~/d3-ultra", adapter="~/pusula")      # Pusula (Turkish Decision 3.0)
 # engine = DecisionEngine.load("~/pusula-nano")          # Pusula Nano (GPU or CPU)
 
 answers = engine.decide(
@@ -250,7 +264,7 @@ Questions may be given as plain dictionaries, as above, or as `pusula.Question` 
 The server is started as follows:
 
 ```bash
-PUSULA_D3_BASE=~/d3 PUSULA_MODEL_DIR=path/to/pusula pusula-serve --port 8080   # Pusula
+PUSULA_D3_BASE=~/d3-ultra PUSULA_MODEL_DIR=path/to/pusula pusula-serve --port 8080   # Pusula
 PUSULA_MODEL_DIR=path/to/pusula-nano pusula-serve --port 8080                  # Pusula Nano
 ```
 
@@ -287,10 +301,10 @@ Invalid questions are rejected with HTTP 422 and the reason. The server is confi
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `PUSULA_D3_BASE` | — | Base `vllm-sr/d3` directory; required for Pusula (`PUSULA_MODEL_DIR` then points to the adapter) |
+| `PUSULA_D3_BASE` | — | Base `vllm-sr/d3-ultra` directory; required for Pusula (`PUSULA_MODEL_DIR` then points to the adapter) |
 | `PUSULA_MODEL_DIR` | — | Pusula adapter directory, or a Pusula Nano model directory |
 | `PUSULA_DEVICE` | auto | `cuda`, `cuda:1`, `cpu`… |
-| `PUSULA_OWN_BASE` | 1 | Pusula only: custom questions (not built-in) and the `eksik_bilgi` template are answered by base Decision 3.0 with the adapter disabled; `0` uses the adapter for every question |
+| `PUSULA_OWN_BASE` | 0 | Pusula only: every question is answered with the adapter; `templates` answers the `eksik_bilgi` template with base d3-ultra (adapter disabled); `1` also answers custom questions (not built-in) with the base model, as in v2.0 |
 | `PUSULA_CORS_ORIGINS` | none | Comma-separated allowed origins for browser clients |
 | `PUSULA_MAX_QUESTIONS` | 32 | Questions per request |
 | `PUSULA_MAX_BATCH` | 64 | Requests per batch call |
@@ -500,7 +514,8 @@ Each release is tagged in this repository and in both Hugging Face repositories.
 
 | Version | Date | Real customer messages (Pusula / Nano) | Notes |
 |---|---|---|---|
-| `v2.0` | 31 October 2026 | 90.6 / 89.9 | Current release. 20 templates, routing through an institution's own list and custom questions answered by the base model; new synthetic training data across NACE Rev. 2.1 sectors and ESCO occupations; Pusula Nano trained with licensed real messages. The evaluation sets were extended, so the scores are not comparable with earlier rows. |
+| `v2.1` | 22 December 2026 | 92.2 / 88.8 | Current release. The model was trained on the d3-ultra base, followed by a short additional training round on hidden instructions, personal data and insults and by a second round in which 1,800 messages labeled by a human annotation team were used for six questions. Training labels of urgency were revised, and 8,567 labels on real customer messages and 7,788 safety labels on licensed, anonymized messages were added; two independent test sets of 400 messages each were added to the evaluations, and human reference answers were introduced for the real customer messages, so the scores are not comparable with earlier rows; Pusula Nano was trained with additional data. |
+| `v2.0` | 31 October 2026 | 90.6 / 89.9 | 20 templates, routing through an institution's own list and custom questions answered by the base model; new synthetic training data across NACE Rev. 2.1 sectors and ESCO occupations; Pusula Nano trained with licensed real messages. The evaluation sets were extended, so the scores are not comparable with earlier rows. |
 | `v1.0` | 18 October 2026 | 85.6 / 84.7 | Additional licensed training data (long customer complaints) and a second held-out real evaluation set. |
 | `v1.0-onizleme` | 17 October 2026 | 84.1 / 82.9 | Preview release. |
 
@@ -523,7 +538,7 @@ in [`CITATION.cff`](CITATION.cff) and through the "Cite this repository" button 
   title   = {Pusula: A Full-Featured Decision Model Built for Turkish},
   author  = {Şahin, Hasan and Sayman, Ahmet},
   year    = {2026},
-  version = {2.0},
+  version = {2.1},
   url     = {https://github.com/erenextlabs/pusula},
   license = {Apache-2.0}
 }
@@ -533,7 +548,7 @@ in [`CITATION.cff`](CITATION.cff) and through the "Cite this repository" button 
 
 Pusula is released under the Apache 2.0 license and builds on
 [TabiBERT](https://huggingface.co/boun-tabilab/TabiBERT) (Boğaziçi University TABILAB),
-[vllm-sr/d3](https://huggingface.co/vllm-sr/d3) (vLLM Semantic Router) and
+[vllm-sr/d3](https://huggingface.co/vllm-sr/d3) and [vllm-sr/d3-ultra](https://huggingface.co/vllm-sr/d3-ultra) (vLLM Semantic Router) and
 [Qwen3.8](https://huggingface.co/Qwen/Qwen3.8-27B), all licensed under Apache 2.0. The d3 prompt contract and the
-non-causal attention hook in `pusula/d3model.py` follow vllm-sr/d3 (where they were adapted from
+non-causal attention hook in `pusula/d3model.py` follow vllm-sr/d3 and vllm-sr/d3-ultra (where they were adapted from
 perplexity-ai/pplx-decider-v1.1-27b, Apache 2.0).

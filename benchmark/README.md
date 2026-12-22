@@ -45,16 +45,22 @@ separately, and the mean of these accuracies is reported.
 | Model | Accuracy |
 |---|---|
 | Decision 3.0 (`vllm-sr/d3`) | 88.5 |
+| d3-ultra (`vllm-sr/d3-ultra`) | 88.5 |
 | Pusula 1.0 | 92.6 |
-| **Pusula 2.0** | **92.0** |
+| Pusula 2.0 | 92.0 |
+| **Pusula 2.1** | **93.8** |
 | Pusula Nano 1.0 | 82.7 |
-| **Pusula Nano 2.0** | **83.2** |
+| Pusula Nano 2.0 | 83.3 |
+| **Pusula Nano 2.1** | **84.5** |
 
 - The per-question (micro) accuracy is lower, because the 115 custom questions (`ozel_soru`), which are answered
-  almost without error, carry less weight: 87.5 for Decision 3.0 and 91.4 for Pusula 2.0.
+  almost without error, carry less weight: 87.5 for Decision 3.0 and d3-ultra, 91.4 for Pusula 2.0 and 93.3 for Pusula 2.1.
 - The Pusula 2.0 score follows the default release behavior (`PUSULA_OWN_BASE`): the custom questions are answered by
   the base model with the adapter disabled. With the adapter enabled for every question, as in the evaluation command
-  below, Pusula 2.0 scores 92.2.
+  below, Pusula 2.0 scores 92.2. Pusula 2.1 answers every question with the adapter by default.
+- The base model of Pusula 2.1 is d3-ultra; the base model of Pusula 1.0 and 2.0 is Decision 3.0.
+- Pusula Nano 1.0 and 2.0 were evaluated again together with Pusula Nano 2.1. The score published earlier for
+  Pusula Nano 2.0 was 83.2.
 - The Decision 3.0 and Pusula scores were measured in BF16.
 
 ## Format

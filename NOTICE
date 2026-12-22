@@ -7,20 +7,23 @@ This product includes or builds on the following Apache-2.0 licensed works:
   Copyright 2026 vLLM Semantic Router Team. Built on Qwen/Qwen3.8-27B (Apache-2.0).
   The d3 prompt contract and non-causal attention hook in pusula/d3model.py follow vllm-sr/d3
   (adapted there from perplexity-ai/pplx-decider-v1.1-27b, Apache-2.0).
+- d3-ultra (Decision 3.0), https://huggingface.co/vllm-sr/d3-ultra
+  Copyright 2026 vLLM Semantic Router Team. Base model of Pusula from version 2.1.
 - Qwen3.8-27B, https://huggingface.co/Qwen/Qwen3.8-27B (Qwen Team, Alibaba Cloud).
-  In version 2.0, Qwen3.8-27B (FP8 version Qwen/Qwen3.8-27B-FP8) was also used as the teacher model that
+  In versions 2.0 and 2.1, Qwen3.8-27B (FP8 version Qwen/Qwen3.8-27B-FP8) was also used as the teacher model that
   labeled the training data.
 - Gemma 4, https://huggingface.co/google/gemma-4-31B-it (Google). In version 2.0, Gemma-4-31B-it (FP8 version
   RedHatAI/gemma-4-31B-it-FP8-dynamic, with the draft model google/gemma-4-31B-it-assistant) was used to write
-  synthetic Turkish training messages.
+  synthetic Turkish training messages. In version 2.1, Gemma-4-31B-it was used to write
+  contrastive training messages of Pusula Nano.
 - TabiBERT, https://huggingface.co/boun-tabilab/TabiBERT (Boğaziçi University TABILAB).
 
-Pusula model weights are LoRA adapters and a code readout trained on top of vllm-sr/d3 (Pusula)
+Pusula model weights are LoRA adapters and a code readout trained on top of vllm-sr/d3 (versions 1.0 and 2.0) and vllm-sr/d3-ultra (from version 2.1) (Pusula)
 and a fine-tuned TabiBERT cross-encoder (Pusula Nano).
 
 Data provenance. Pusula models were trained primarily on synthetic Turkish data generated for this
-project. A limited set of real customer messages, licensed from a commercial partner, was also
-included in the training data. These messages were anonymized prior to use and are not redistributed
+project. Limited sets of real messages, licensed from commercial partners, were also included in
+the training data. These messages were anonymized prior to use and are not redistributed
 in any form.
 
 Classifications used to diversify the synthetic data (version 2.0). The sectors and occupations of the

@@ -42,7 +42,7 @@
 
 <main>
 <div class="wrap hero">
-  <p class="eyebrow">Open source · Apache 2.0 · v2.0</p>
+  <p class="eyebrow">Open source · Apache 2.0 · v2.1</p>
   <h1>A Full-Featured Decision Model<br>Built for Turkish</h1>
   <p class="lead">Decision models answer typed questions about a text (for example, which team should handle a ticket,
   how urgent it is or whether a human should take over) and return a <strong>probability for every option</strong>
@@ -57,18 +57,18 @@
   <div class="tiles">
     <div class="tile">
       <p class="label">Real customer messages</p>
-      <p class="value">90.6</p>
-      <p class="delta">Decision 3.0: 84.0 · <strong>+6.6</strong></p>
+      <p class="value">92.2</p>
+      <p class="delta">d3-ultra: 83.4 · <strong>+8.8</strong></p>
     </div>
     <div class="tile">
       <p class="label">Long customer complaints</p>
-      <p class="value">88.3</p>
-      <p class="delta">Decision 3.0: 81.5 · <strong>+6.8</strong></p>
+      <p class="value">89.1</p>
+      <p class="delta">d3-ultra: 84.6 · <strong>+4.5</strong></p>
     </div>
     <div class="tile">
       <p class="label">Turkish Decision Benchmark</p>
-      <p class="value">92.0</p>
-      <p class="delta">Decision 3.0: 88.5 · <strong>+3.5</strong></p>
+      <p class="value">93.8</p>
+      <p class="delta">d3-ultra: 88.5 · <strong>+5.3</strong></p>
     </div>
   </div>
   <p class="note">Accuracy (%) of Pusula. The evaluation method is described under <a href="#results">Results</a>.</p>
@@ -164,9 +164,9 @@
         <h3>Pusula (Turkish Decision 3.0)</h3>
         <p>Recommended for built-in and custom questions, including tasks with many options.</p>
         <dl>
-          <dt>Size</dt><dd>26B: a 0.9 GB LoRA adapter on top of <code>vllm-sr/d3</code></dd>
+          <dt>Size</dt><dd>27B: a 0.9 GB LoRA adapter on top of <code>vllm-sr/d3-ultra</code></dd>
           <dt>Runs on</dt><dd>GPU: ≥ 64 GB in BF16, ≥ 24 GB in 4-bit</dd>
-          <dt>Benchmark / gold</dt><dd>92.0 / 92.1</dd>
+          <dt>Benchmark / gold</dt><dd>93.8 / 93.3</dd>
           <dt>Weights</dt><dd><a href="https://huggingface.co/erenextlabs/pusula">erenextlabs/pusula</a></dd>
         </dl>
       </div>
@@ -177,7 +177,7 @@
         <dl>
           <dt>Size</dt><dd>149M (<a href="https://huggingface.co/boun-tabilab/TabiBERT">TabiBERT</a> cross-encoder)</dd>
           <dt>Runs on</dt><dd>CPU or any GPU</dd>
-          <dt>Benchmark / gold</dt><dd>83.2 / 91.3</dd>
+          <dt>Benchmark / gold</dt><dd>84.5 / 91.5</dd>
           <dt>Weights</dt><dd><a href="https://huggingface.co/erenextlabs/pusula-nano">erenextlabs/pusula-nano</a></dd>
         </dl>
       </div>
@@ -194,37 +194,41 @@
     Evaluation labels are used exclusively for evaluation and are never used as training labels.</p>
 
     <figure class="chart" data-chart="dumbbell">
-      <h3>Decision 3.0 and Pusula, accuracy (%)</h3>
+      <h3>d3-ultra and Pusula, accuracy (%)</h3>
       <p class="chart-sub">Each row shows the change from the base model to Pusula. All values are listed in the table below.</p>
       <ul class="legend">
-        <li><span class="dot d-base-key"></span>Decision 3.0</li>
+        <li><span class="dot d-base-key"></span>d3-ultra</li>
         <li><span class="dot d-pusula-key"></span>Pusula</li>
       </ul>
     </figure>
     <script type="application/json" id="chart-data">
-{"title": "Decision 3.0 and Pusula, accuracy (%)", "domain": [75, 100], "step": 5, "series": ["Decision 3.0", "Pusula"],
+{"title": "d3-ultra and Pusula, accuracy (%)", "domain": [75, 100], "step": 5, "series": ["d3-ultra", "Pusula"],
  "rows": [
-  {"label": "Real customer messages", "base": 84.0, "pusula": 90.6},
-  {"label": "Long customer complaints", "base": 81.5, "pusula": 88.3},
-  {"label": "Turkish Decision Benchmark", "base": 88.5, "pusula": 92.0},
-  {"label": "Gold test set", "base": 86.3, "pusula": 92.1},
-  {"label": "Custom questions", "base": 92.8, "pusula": 93.5},
-  {"label": "MASSIVE tr-TR, intent", "base": 85.3, "pusula": 85.2},
-  {"label": "OffensEval 2020 Turkish", "base": 88.4, "pusula": 88.3}
+  {"label": "Independent test set", "base": 90.8, "pusula": 95.1},
+  {"label": "Independent test set 2", "base": 91.5, "pusula": 95.6},
+  {"label": "Real customer messages", "base": 83.4, "pusula": 92.2},
+  {"label": "Long customer complaints", "base": 84.6, "pusula": 89.1},
+  {"label": "Turkish Decision Benchmark", "base": 88.5, "pusula": 93.8},
+  {"label": "Gold test set", "base": 86.4, "pusula": 93.3},
+  {"label": "Custom questions", "base": 93.7, "pusula": 94.7},
+  {"label": "MASSIVE tr-TR, intent", "base": 85.9, "pusula": 85.8},
+  {"label": "OffensEval 2020 Turkish", "base": 87.9, "pusula": 88.3}
  ]}
     </script>
 
     <div class="table-wrap">
       <table class="results">
-        <thead><tr><th>Evaluation</th><th class="num">Questions</th><th class="num">Decision 3.0</th><th class="num">Pusula</th><th class="num">Pusula Nano</th></tr></thead>
+        <thead><tr><th>Evaluation</th><th class="num">Questions</th><th class="num">d3-ultra</th><th class="num">Pusula</th><th class="num">Pusula Nano</th></tr></thead>
         <tbody>
-          <tr><td>Real customer messages (500 held-out, licensed)</td><td class="num">7,500</td><td class="num">84.0</td><td class="num best">90.6</td><td class="num">89.9</td></tr>
-          <tr><td>Long customer complaints (500 held-out, licensed)</td><td class="num">4,500</td><td class="num">81.5</td><td class="num best">88.3</td><td class="num">84.6</td></tr>
-          <tr><td><a href="https://github.com/erenextlabs/pusula/blob/main/benchmark/README.md">Turkish Decision Benchmark</a> (2,194 messages)</td><td class="num">19,861</td><td class="num">88.5</td><td class="num best">92.0</td><td class="num">83.2</td></tr>
-          <tr><td>Gold test set (757 held-out messages)</td><td class="num">11,355</td><td class="num">86.3</td><td class="num best">92.1</td><td class="num">91.3</td></tr>
-          <tr><td>Custom questions in unseen sectors</td><td class="num">400</td><td class="num">92.8</td><td class="num best">93.5</td><td class="num">55.5</td></tr>
-          <tr><td>MASSIVE tr-TR, 60-way intent, zero-shot (human-written)</td><td class="num">2,974</td><td class="num best">85.3</td><td class="num">85.2</td><td class="num">32.7</td></tr>
-          <tr><td>OffensEval 2020 Turkish, offensive language (real tweets)</td><td class="num">3,528</td><td class="num best">88.4</td><td class="num">88.3</td><td class="num">81.8</td></tr>
+          <tr><td>Independent test set (400 held-out messages)</td><td class="num">6,800</td><td class="num">90.8</td><td class="num best">95.1</td><td class="num">91.3</td></tr>
+          <tr><td>Independent test set 2 (400 held-out messages, December 2026)</td><td class="num">6,800</td><td class="num">91.5</td><td class="num best">95.6</td><td class="num">91.1</td></tr>
+          <tr><td>Real customer messages (500 held-out, licensed)</td><td class="num">7,500</td><td class="num">83.4</td><td class="num best">92.2</td><td class="num">88.8</td></tr>
+          <tr><td>Long customer complaints (500 held-out, licensed)</td><td class="num">4,500</td><td class="num">84.6</td><td class="num best">89.1</td><td class="num">86.1</td></tr>
+          <tr><td><a href="https://github.com/erenextlabs/pusula/blob/main/benchmark/README.md">Turkish Decision Benchmark</a> (2,194 messages)</td><td class="num">19,861</td><td class="num">88.5</td><td class="num best">93.8</td><td class="num">84.5</td></tr>
+          <tr><td>Gold test set (757 held-out messages)</td><td class="num">11,355</td><td class="num">86.4</td><td class="num best">93.3</td><td class="num">91.5</td></tr>
+          <tr><td>Custom questions in unseen sectors</td><td class="num">400</td><td class="num">93.7</td><td class="num best">94.7</td><td class="num">53.1</td></tr>
+          <tr><td>MASSIVE tr-TR, 60-way intent, zero-shot (human-written)</td><td class="num">2,974</td><td class="num best">85.9</td><td class="num">85.8</td><td class="num">36.3</td></tr>
+          <tr><td>OffensEval 2020 Turkish, offensive language (real tweets)</td><td class="num">3,528</td><td class="num">87.9</td><td class="num best">88.3</td><td class="num">83.8</td></tr>
         </tbody>
       </table>
     </div>
@@ -232,23 +236,23 @@
     <h3 class="mt">Gold test set, per question</h3>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Question</th><th class="num">Decision 3.0</th><th class="num">Pusula</th></tr></thead>
+        <thead><tr><th>Question</th><th class="num">d3-ultra</th><th class="num">Pusula</th></tr></thead>
         <tbody>
-          <tr><td>Domain</td><td class="num">82.0</td><td class="num best">83.0</td></tr>
-          <tr><td>Message type</td><td class="num">69.0</td><td class="num best">93.3</td></tr>
-          <tr><td>Urgency (4 levels)</td><td class="num">53.1</td><td class="num best">84.0</td></tr>
-          <tr><td>Emotion</td><td class="num">89.2</td><td class="num best">93.9</td></tr>
-          <tr><td>Missing information</td><td class="num best">71.5</td><td class="num">70.9</td></tr>
-          <tr><td>Action required</td><td class="num">88.6</td><td class="num best">92.1</td></tr>
-          <tr><td>Human handoff</td><td class="num">81.4</td><td class="num best">87.6</td></tr>
-          <tr><td>Personal data</td><td class="num best">96.4</td><td class="num best">96.4</td></tr>
-          <tr><td>Security risk</td><td class="num">95.6</td><td class="num best">99.1</td></tr>
-          <tr><td>Insults and hate speech</td><td class="num">99.2</td><td class="num best">100.0</td></tr>
-          <tr><td>Fraud</td><td class="num">92.1</td><td class="num best">98.8</td></tr>
-          <tr><td>Life and safety</td><td class="num">98.0</td><td class="num best">99.1</td></tr>
-          <tr><td>Legal risk</td><td class="num">95.5</td><td class="num best">95.9</td></tr>
-          <tr><td>Churn risk</td><td class="num">85.7</td><td class="num best">89.3</td></tr>
-          <tr><td>Sales opportunity</td><td class="num">97.2</td><td class="num best">97.5</td></tr>
+          <tr><td>Domain</td><td class="num">82.8</td><td class="num best">86.9</td></tr>
+          <tr><td>Message type</td><td class="num">68.4</td><td class="num best">93.5</td></tr>
+          <tr><td>Urgency (4 levels)</td><td class="num">50.9</td><td class="num best">77.4</td></tr>
+          <tr><td>Emotion</td><td class="num">89.3</td><td class="num best">93.9</td></tr>
+          <tr><td>Missing information</td><td class="num">69.6</td><td class="num best">89.6</td></tr>
+          <tr><td>Action required</td><td class="num">86.9</td><td class="num best">91.5</td></tr>
+          <tr><td>Human handoff</td><td class="num">84.2</td><td class="num best">87.5</td></tr>
+          <tr><td>Personal data</td><td class="num">95.2</td><td class="num best">96.8</td></tr>
+          <tr><td>Security risk</td><td class="num">96.4</td><td class="num best">99.1</td></tr>
+          <tr><td>Insults and hate speech</td><td class="num best">100.0</td><td class="num best">100.0</td></tr>
+          <tr><td>Fraud</td><td class="num">95.1</td><td class="num best">99.1</td></tr>
+          <tr><td>Life and safety</td><td class="num">98.3</td><td class="num best">98.8</td></tr>
+          <tr><td>Legal risk</td><td class="num">95.5</td><td class="num best">95.6</td></tr>
+          <tr><td>Churn risk</td><td class="num">86.0</td><td class="num best">91.0</td></tr>
+          <tr><td>Sales opportunity</td><td class="num">97.0</td><td class="num best">98.6</td></tr>
         </tbody>
       </table>
     </div>
@@ -257,13 +261,17 @@
       <li><strong>Real customer messages:</strong> Evaluation was performed on two held-out sets of 500 anonymized
       messages licensed from a commercial partner: customer messages (reviews, complaints and questions) and long,
       detailed customer complaints. These sets are not published.</li>
+      <li><strong>Version 2.1:</strong> Pusula was trained on the d3-ultra base and then given two additional training rounds, the second with 1,800 messages labeled by a human annotation team, and the unmodified d3-ultra model was
+      evaluated on all sets. Two independent test sets of 400 messages each were added; they were not used for training or for
+      selecting the checkpoint. For six questions on the real customer messages, the reference answers are those of a human
+      annotation team; these scores are not comparable with those published for v2.0. The scores with the earlier reference answers are
+      given in the <a href="https://github.com/erenextlabs/pusula#results">README</a>.</li>
       <li><strong>Version 2.0:</strong> the evaluation sets were extended to the 20 templates and labeled under the v2.0
       labeling policy, so the scores are not comparable with those published for v1.0. A comparison with v1.0, including
       the evaluations on which v2.0 is lower, is given in the
       <a href="https://github.com/erenextlabs/pusula#results">README</a>.</li>
-      <li><strong>Custom questions</strong> (questions that are not among the built-in templates) and the
-      missing-information template are answered by the base Decision 3.0 model with the adapter disabled; the other
-      built-in templates are answered with the adapter.</li>
+      <li><strong>Custom questions</strong> (questions that are not among the built-in templates) are answered with the
+      adapter, as are the built-in templates and the missing-information template.</li>
       <li><strong>Pusula Nano</strong> was trained mainly on the built-in questions. For tasks that differ from the
       built-in questions, or that have many options, Pusula is recommended.</li>
       <li>MASSIVE and OffensEval are not included in the training data.</li>
@@ -279,7 +287,7 @@
     <div>
       <p class="code-title">Installation</p>
 <pre><code>pip install "pusula[serve,d3] @ git+https://github.com/erenextlabs/pusula"
-hf download vllm-sr/d3 --local-dir ~/d3 --exclude "assets/*"     # base Decision 3.0 weights (~52 GB)
+hf download vllm-sr/d3-ultra --local-dir ~/d3-ultra --exclude "assets/*"     # base d3-ultra weights (~52 GB)
 hf download erenextlabs/pusula --local-dir ~/pusula                # Pusula adapter (~0.9 GB)
 # or the small model, which needs no base weights:
 hf download erenextlabs/pusula-nano --local-dir ~/pusula-nano      # Pusula Nano (~0.6 GB)</code></pre>
@@ -288,7 +296,7 @@ hf download erenextlabs/pusula-nano --local-dir ~/pusula-nano      # Pusula Nano
       <p class="code-title">Python</p>
 <pre><code>from pusula.inference import D3Engine, DecisionEngine
 
-engine = D3Engine.load("~/d3", adapter="~/pusula")      # Pusula (Turkish Decision 3.0)
+engine = D3Engine.load("~/d3-ultra", adapter="~/pusula")      # Pusula (Turkish Decision 3.0)
 # engine = DecisionEngine.load("~/pusula-nano")          # Pusula Nano (GPU or CPU)
 
 answers = engine.decide(
@@ -327,14 +335,14 @@ print(answers["niyet"]["choice"], answers["niyet"]["confidence"])</code></pre>
   <div class="wrap">
     <h2>License and acknowledgements</h2>
     <p class="sub">Pusula is released under the <a href="https://github.com/erenextlabs/pusula/blob/main/LICENSE">Apache
-    2.0 license</a> and builds on <a href="https://huggingface.co/vllm-sr/d3">vllm-sr/d3</a> (vLLM Semantic Router),
+    2.0 license</a> and builds on <a href="https://huggingface.co/vllm-sr/d3">vllm-sr/d3</a> and <a href="https://huggingface.co/vllm-sr/d3-ultra">vllm-sr/d3-ultra</a> (vLLM Semantic Router),
     <a href="https://huggingface.co/Qwen/Qwen3.8-27B">Qwen3.8</a> (Qwen Team, Alibaba Cloud) and
     <a href="https://huggingface.co/boun-tabilab/TabiBERT">TabiBERT</a> (Boğaziçi University TABILAB), all licensed
     under Apache 2.0.</p>
     <div class="card">
       <h3>Data provenance</h3>
-      <p>Pusula models were trained primarily on synthetic Turkish data generated for this project. A limited set of
-      real customer messages, licensed from a commercial partner, was also included in the training data. These
+      <p>Pusula models were trained primarily on synthetic Turkish data generated for this project. Limited sets of
+      real messages, licensed from commercial partners, were also included in the training data. These
       messages were anonymized prior to use and are not redistributed in any form.</p>
     </div>
   </div>
