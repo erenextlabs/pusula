@@ -4,7 +4,7 @@ Claude's labels only *measure* models (gold set, benchmark, error analysis); the
 since Anthropic's Commercial Terms do not allow using the API to train competing models. Training labels come
 from open-weight models (pusula.judge).
 
-    python -m pusula.annotate label --inp candidates.jsonl --out a.jsonl --model claude-sonnet-5-5
+    python -m pusula.annotate label --inp candidates.jsonl --out a.jsonl --model claude-sonnet-5-6
     python -m pusula.annotate compare a.jsonl b.jsonl --gold gold.jsonl
     python -m pusula.annotate adjudicate --inp candidates.jsonl --a a.jsonl --b b.jsonl --out final.jsonl \
         --model claude-opus-5-6
@@ -37,6 +37,7 @@ from .taxonomy import Q_DOMAIN, Q_INTENT, Q_SUBDOMAIN, Taxonomy, load_taxonomy
 PRICES = {
     "claude-opus-5-6": (4.0, 5.0, 8.0, 0.20, 20.0),
     "claude-opus-5-5": (4.0, 5.0, 8.0, 0.20, 20.0),
+    "claude-sonnet-5-6": (2.0, 2.5, 4.0, 0.10, 10.0),
     "claude-sonnet-5-5": (2.0, 2.5, 4.0, 0.10, 10.0),
     "claude-haiku-5-5": (0.10, 0.125, 0.20, 0.01, 0.50),
 }
@@ -645,7 +646,7 @@ def main(argv=None) -> None:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(s):
-        s.add_argument("--model", default="claude-sonnet-5-5", choices=sorted(PRICES))
+        s.add_argument("--model", default="claude-sonnet-5-6", choices=sorted(PRICES))
         s.add_argument("--effort", default="xhigh", choices=EFFORTS,
                        help="thinking depth, written to the ledger (default: xhigh, the server standard)")
         s.add_argument("--workers", type=int, default=8)
