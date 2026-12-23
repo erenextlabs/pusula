@@ -79,14 +79,24 @@ def test_review_lists_a_real_name_that_equals_a_fake_one():
 
 
 def test_a_number_next_to_a_card_does_not_hide_it():
-    for text in ("kart 4111 1111 1111 1111.2 kere çekildi", "2 kez 4111-1111-1111-1111 çekildi", "3.4111 1111 1111 1111 1 kart"):
+    for text in ("kart 4111 1111 1111 1111.2 kere çekildi", "2 kez 4111-1111-1111-1111 çekildi", "3.4111 1111 1111 1111 1 kart",
+                 "2026 4111 1111 1111 1111", "12.05.2026 4111 1111 1111 1111 250.75 TL"):
         a = Anonymizer(seed=4)
         assert "1111" not in a(text) and a.counts["kart"] == 1, text
+    a = Anonymizer(seed=4)
+    assert not re.search("1111|5555", a("4111 1111 1111 1111 5555 5555 5555 4444")) and a.counts["kart"] == 2
+
+
+def test_a_fake_name_shares_no_word_with_the_real_one():
+    for seed in range(300):
+        assert not re.search("Fatma|Aydın", Anonymizer(seed)("Ben Fatma Aydın, kargom gelmedi.")), seed
 
 
 def test_review_lists_names_at_a_sentence_start_and_in_capitals():
-    ordinary = ordinary_words(["Kargom gelmedi.", "benim kargom nerede, müdür Hasan arasın", "hasan kim?", "Hasan Hasan"])
+    texts = ["Kargom gelmedi.", "benim kargom nerede, müdür Hasan arasın", "hasan kim?", "kargom yok, kargom", "kargom geç geldi"]
+    ordinary = ordinary_words(texts)
     assert "kargom" in ordinary and "hasan" not in ordinary
+    assert "turgut" not in ordinary_words(["Turgut aradı.", "TURGUT NEREDE", "turgut turgut turgut"])   # one person's habit
     assert needs_review("Kargom yok. Hasan almış.", ordinary) == ["Hasan"]
     assert needs_review("KARGOM YOK, TURGUT ALMIŞ", ordinary | {"yok", "almış"}) == ["TURGUT"]
     assert needs_review("Mehmet almış.") == ["Mehmet"]
@@ -94,7 +104,7 @@ def test_review_lists_names_at_a_sentence_start_and_in_capitals():
 
 def test_cli_lists_a_name_at_the_start_of_a_message(tmp_path):
     inp = tmp_path / "raw.jsonl"
-    texts = ["Turgut paketi almış.", "Paketi almış.", "bana paketi verin"]
+    texts = ["Turgut paketi almış.", "Paketi almış.", "bana paketi verin", "o paketi gönderin"]
     inp.write_text("".join(json.dumps({"text": t}, ensure_ascii=False) + "\n" for t in texts), encoding="utf-8")
     main(["--inp", str(inp), "--out", str(tmp_path / "anon.jsonl"), "--review", str(tmp_path / "r.tsv")])
     review = (tmp_path / "r.tsv").read_text(encoding="utf-8").splitlines()[1:]

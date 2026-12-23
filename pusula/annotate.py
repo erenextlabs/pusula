@@ -11,10 +11,10 @@ from open-weight models (pusula.judge).
     python -m pusula.annotate export final.jsonl --out labels.json   # then: python -m pusula.gold import ...
 
 Every request shares one long, fixed system prompt (policy + full taxonomy) marked for caching; only the message
-changes. Each call's real cost is computed from its usage and appended to a ledger; a run stops before the
-ledger total reaches ``--cap``. A batch is paid as a whole, so ``--batch`` sends only as many requests as fit under the
-cap at their highest possible cost, and holds that amount in the ledger until the real costs are known. Runs resume:
-ids already in the output file are skipped.
+changes. The highest possible cost of a call is held in a ledger before the call is sent and is replaced by the real cost
+from its usage afterwards. A call (or, with ``--batch``, a part of the batch) that does not fit under ``--cap`` at its
+highest cost is not sent. A call that was sent but never answered keeps its hold. Runs resume: ids already in the output
+file are skipped.
 """
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ import random
 import re
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from importlib import resources
@@ -63,20 +64,23 @@ def cost(model: str, usage: dict[str, int], batch: bool = False, ttl: str = "5m"
     return usd / 2 if batch else usd
 
 
-RESERVE = 0.5            # USD kept free under the cap for the requests that are already on their way
-
-
 class Ledger:
-    """Append-only spend log shared by every run; the cap is checked against its running total. The file is the truth:
-    other processes append to it too, so each use reads what is new, and each append holds a lock on the file."""
+    """Append-only spend log shared by every run. ``hold`` books the most that a call can cost before it is sent, and
+    ``settle`` replaces that with the real cost, so calls that run at the same time never pass the cap together. The file
+    is the truth: other processes append to it too, so each use reads what is new under a lock on the file."""
 
     def __init__(self, path: str | Path, cap: float):
         self.path = Path(path)
         self.cap = cap
+        self._lock = threading.Lock()
+        self._reset()
+        self.left()
+
+    def _reset(self) -> None:
         self.total = 0.0
         self._at = 0                          # bytes of the file that are in ``total``
-        self._lock = threading.Lock()
-        self.left()
+        self._holds: dict[str, float] = {}    # held and not settled yet
+        self._settled: set[str] = set()
 
     @contextmanager
     def _open(self):
@@ -90,14 +94,21 @@ class Ledger:
 
     def _read(self, f) -> None:
         if f.seek(0, os.SEEK_END) < self._at:          # the file was replaced
-            self.total, self._at = 0.0, 0
+            self._reset()
         f.seek(self._at)
         for line in f:
             self._at += len(line)
             try:
-                self.total += json.loads(line).get("cost", 0.0)
+                row = json.loads(line)
             except ValueError:                         # an empty line, or a line that a crash cut short
-                pass
+                continue
+            usd = row.get("cost", 0.0)
+            if "hold" in row:
+                self._holds[row["hold"]] = usd
+            if "settles" in row:
+                usd -= self._holds.pop(row["settles"], 0.0)
+                self._settled.add(row["settles"])
+            self.total += usd
 
     def _append(self, f, row: dict) -> None:
         f.seek(max(0, f.seek(0, os.SEEK_END) - 1))
@@ -110,21 +121,29 @@ class Ledger:
         with self._open():
             return self.cap - self.total
 
-    def room(self, reserve: float = 0.0) -> bool:
-        return self.left() > reserve
-
     def add(self, row: dict) -> None:
         with self._open() as f:
             self._append(f, row)
 
-    def hold(self, amount: Callable[[float], float], row: dict) -> float:
-        """Append ``row`` with the cost ``amount(what is left under the cap)``, if any, in one step: two runs can never
-        hold the same money."""
+    def hold(self, amount: Callable[[float], float], row: dict) -> tuple[str, float]:
+        """Book ``amount(what is left under the cap)`` and return the key of the hold and its size; no key when the
+        amount is 0."""
         with self._open() as f:
             usd = amount(self.cap - self.total)
-            if usd > 0:
-                self._append(f, {**row, "cost": usd})
-            return usd
+            if usd <= 0:
+                return "", 0.0
+            key = uuid.uuid4().hex
+            self._append(f, {**row, "id": "hold", "hold": key, "cost": usd})
+            return key, usd
+
+    def settle(self, key: str, row: dict) -> bool:
+        """Append ``row`` with the real cost in place of the hold ``key``; a second call for the same key does nothing.
+        False when this ledger never held the key: then only the real cost is added."""
+        with self._open() as f:
+            known = key in self._holds or key in self._settled
+            if key not in self._settled:
+                self._append(f, {**row, "settles": key})
+            return known
 
 
 # ---- prompts ------------------------------------------------------------------------------
@@ -285,6 +304,25 @@ def _drop(row: dict) -> Optional[bool]:
     return False if v is None else {"true": True, "false": False}.get(str(v).strip().lower())
 
 
+def highest_cost(model: str, params: dict, batch: bool = False, ttl: str = "5m") -> float:
+    """Upper estimate of one request: no cache hit, the whole output limit used, and one token for every two UTF-8 bytes
+    of the prompt (Turkish text has fewer)."""
+    prompt = "".join(b["text"] for b in params["system"]) + "".join(m["content"] for m in params["messages"])
+    return cost(model, {"cache_creation_input_tokens": len(prompt.encode("utf-8")) // 2 + 100,
+                        "output_tokens": params["max_tokens"]}, batch=batch, ttl=ttl)
+
+
+def _refused(e: Exception) -> bool:
+    """The API answered that it did not take the request, so it costs nothing. After a timeout or a lost connection
+    nobody knows, and the hold stays in the ledger."""
+    status = getattr(e, "status_code", None) or 0
+    return 400 <= status < 500 and status != 408 or status in (503, 529)
+
+
+UNCLEAR = ("isteğin işlenip işlenmediği bilinmiyor; ayrılan tutar defterde kaldı. Konsolda harcama yoksa defterdeki "
+           "hold satırını silin.")
+
+
 def run_requests(jobs: list[tuple[Example, str]], model: str, system: str, out_path: str, ledger: Ledger,
                  effort: Optional[str], workers: int, task: str, check=None, tries: int = 3) -> int:
     """Realtime calls: one sequential call writes the cache, then a thread pool reads it. ``check(ex, out)`` returns
@@ -293,24 +331,32 @@ def run_requests(jobs: list[tuple[Example, str]], model: str, system: str, out_p
     tax = load_taxonomy()
     check = check or (lambda ex, out: validate(tax, ex, out))
     writer = JsonlWriter(out_path)
-    lock, n_done, stop = threading.Lock(), [0], threading.Event()
+    lock, n_done, stop = threading.Lock(), [0], []
 
     def one(job: tuple[Example, str]) -> None:
         ex, user = job
         best = None
+        params = request_params(model, system, user, effort)
+        most = highest_cost(model, params)
         for _ in range(tries):
-            if stop.is_set() or not ledger.room(RESERVE):
-                stop.set()
-                return
-            params = request_params(model, system, user, effort)
+            if stop:
+                break
+            info = {"ts": time.time(), "task": task, "model": model, "effort": effort}
+            key, _usd = ledger.hold(lambda left: most if most <= left else 0.0, info)
+            if not key:
+                stop.append(f"harcama tavanı ${ledger.cap:.2f} (bir istek en çok ${most:.2f} tutar).")
+                break
             try:
                 text, usage, stop_reason = _call(client, params)
             except Exception as e:  # noqa: BLE001 - a failed id is retried on the next run
                 print(f"[hata] {ex.id}: {type(e).__name__}: {e}", flush=True)
-                return
+                if _refused(e):
+                    ledger.settle(key, {**info, "id": ex.id, "cost": 0.0})
+                else:                       # the next ones would most likely fail too, each with its own hold
+                    stop.append(UNCLEAR)
+                break
             usd = cost(model, usage)
-            ledger.add({"ts": time.time(), "task": task, "model": model, "effort": effort, "id": ex.id, "usage": usage,
-                        "cost": usd})
+            ledger.settle(key, {**info, "id": ex.id, "usage": usage, "cost": usd})
             out = parse_json(text)
             labels, errors = check(ex, out) if out else ({}, [f"json yok ({stop_reason})"])
             row = _row(ex.id, model, labels, out, errors, usage, usd, task)
@@ -320,6 +366,8 @@ def run_requests(jobs: list[tuple[Example, str]], model: str, system: str, out_p
             best = row if keep else {**best, "cost": row["cost"]}  # row["cost"] already includes earlier tries
             if not errors or stop_reason == "refusal":  # a refusal repeats; it is recorded, not retried
                 break
+        if best is None:
+            return
         with lock:
             writer.write(best)
             n_done[0] += 1
@@ -331,23 +379,27 @@ def run_requests(jobs: list[tuple[Example, str]], model: str, system: str, out_p
     with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(one, jobs[1:]))
     writer.close()
-    if stop.is_set():
-        print(f"[DURDU] harcama tavanı ${ledger.cap:.2f} (toplam ${ledger.total:.2f})", flush=True)
+    if stop:
+        print(f"[DURDU] {stop[0]} Toplam ${ledger.total:.2f}; kalan mesajlar bir sonraki çalıştırmada sürer.", flush=True)
     return n_done[0]
-
-
-def highest_batch_cost(model: str, params: dict) -> float:
-    """Upper estimate of one batch request: no cache hit, the whole output limit used, and one token for every two
-    UTF-8 bytes of the prompt (Turkish text has fewer)."""
-    prompt = "".join(b["text"] for b in params["system"]) + "".join(m["content"] for m in params["messages"])
-    return cost(model, {"cache_creation_input_tokens": len(prompt.encode("utf-8")) // 2 + 100,
-                        "output_tokens": params["max_tokens"]}, batch=True, ttl="1h")
 
 
 def run_batch(jobs: list[tuple[Example, str]], model: str, system: str, out_path: str, ledger: Ledger,
               effort: Optional[str], task: str, poll: int = 30) -> int:
     """Message Batches API (half price; cache hits are best effort, so the cache uses the 1-hour TTL). The jobs go out
     in batches that fit under the cap at their highest possible cost; a batch left over from a cut run comes first."""
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    with open(out_path, "ab") as own:
+        if fcntl:
+            try:
+                fcntl.flock(own, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError(f"{out_path}: başka bir çalıştırma bu dosyaya yazıyor") from None
+        return _run_batch(jobs, model, system, out_path, ledger, effort, task, poll)
+
+
+def _run_batch(jobs: list[tuple[Example, str]], model: str, system: str, out_path: str, ledger: Ledger,
+               effort: Optional[str], task: str, poll: int) -> int:
     client = make_client()
     state = Path(out_path + ".batch")
     todo, n = list(jobs), 0
@@ -360,16 +412,15 @@ def run_batch(jobs: list[tuple[Example, str]], model: str, system: str, out_path
                 held = 0.0
                 for ex, user in todo:
                     params = request_params(model, system, user, effort, ttl="1h")
-                    usd = highest_batch_cost(model, params)
-                    if held + usd >= left - RESERVE:
+                    usd = highest_cost(model, params, batch=True, ttl="1h")
+                    if held + usd > left:
                         break
                     held += usd
                     reqs.append({"custom_id": ex.id, "params": params})
                 return held
 
-            # held before sending: a run that is cut here holds too much, never too little
-            hold = {"ts": time.time(), "task": task, "model": model, "id": "batch-hold"}
-            held = ledger.hold(fill, hold)
+            info = {"ts": time.time(), "task": task, "model": model}
+            key, held = ledger.hold(fill, info)
             if not reqs:
                 print(f"[DURDU] harcama tavanı ${ledger.cap:.2f} (toplam ${ledger.total:.2f}); {len(todo)} mesaj "
                       "gönderilmedi", flush=True)
@@ -377,14 +428,12 @@ def run_batch(jobs: list[tuple[Example, str]], model: str, system: str, out_path
             try:                             # no automatic second try: it could start a second, paid batch
                 batch_id = client.with_options(max_retries=0).messages.batches.create(requests=reqs).id
             except Exception as e:
-                status = getattr(e, "status_code", None) or 0
-                if 400 <= status < 500 or status in (503, 529):              # refused: nothing was started
-                    ledger.add({**hold, "cost": -held})
+                if _refused(e):
+                    ledger.settle(key, {**info, "id": "batch", "cost": 0.0})
                 else:
-                    print(f"[UYARI] toplu işin başlayıp başlamadığı bilinmiyor; ${held:.2f} defterde ayrılmış kaldı. "
-                          "Konsolda iş yoksa batch-hold satırını defterden silin.", flush=True)
+                    print(f"[UYARI] {UNCLEAR}", flush=True)
                 raise
-            state.write_text(json.dumps({"id": batch_id, "held": held, "model": model}), encoding="utf-8")
+            state.write_text(json.dumps({"id": batch_id, "hold": key, "model": model}), encoding="utf-8")
             sent = {r["custom_id"] for r in reqs}
             print(f"batch {batch_id}: {len(reqs)} istek, en çok ${held:.2f}", flush=True)
         ids, written = _finish_batch(client, state, jobs, model, out_path, ledger, effort, task, poll)
@@ -395,20 +444,19 @@ def run_batch(jobs: list[tuple[Example, str]], model: str, system: str, out_path
 
 def _finish_batch(client, state: Path, jobs: list[tuple[Example, str]], model: str, out_path: str, ledger: Ledger,
                   effort: Optional[str], task: str, poll: int) -> tuple[set[str], int]:
-    """Wait for the batch in ``state``, write its results and replace its held amount with the real costs. Every result
-    is charged once, also after a cut run and when its message is not in ``jobs``. Returns the ids the batch held (a
-    failed one is sent again by the next run) and the number of rows written."""
+    """Wait for the batch in ``state``, write its results, and settle its hold with the cost of all of them, also of a
+    message that is not in ``jobs``. Returns the ids the batch held (a failed one is sent again by the next run) and the
+    number of rows written."""
     tax = load_taxonomy()
     text = state.read_text(encoding="utf-8").strip()
-    saved = json.loads(text) if text.startswith("{") else {"id": text, "held": 0.0}   # older runs wrote only the id
+    saved = json.loads(text) if text.startswith("{") else {"id": text}         # older runs wrote only the id
     batch_id, model = saved["id"], saved.get("model", model)
     while (b := client.messages.batches.retrieve(batch_id)).processing_status != "ended":
         print(f"batch {b.processing_status}: {b.request_counts}", flush=True)
         time.sleep(poll)
     by_id = {ex.id: ex for ex, _ in jobs}
-    booked = {r.get("id") for r in read_jsonl(ledger.path) if r.get("batch") == batch_id}
     writer = JsonlWriter(out_path)
-    n = 0
+    n, total = 0, 0.0
     ids: set[str] = set()
     for r in client.messages.batches.results(batch_id):
         ids.add(r.custom_id)
@@ -417,9 +465,7 @@ def _finish_batch(client, state: Path, jobs: list[tuple[Example, str]], model: s
         msg = r.result.message
         usage = _usage(msg.usage)
         usd = cost(model, usage, batch=True, ttl="1h")
-        if r.custom_id not in booked:
-            ledger.add({"ts": time.time(), "task": task, "model": model, "effort": effort, "id": r.custom_id,
-                        "usage": usage, "cost": usd, "batch": batch_id})
+        total += usd
         ex = by_id.get(r.custom_id)
         if ex is None:                       # already written, or a message of another sample
             continue
@@ -428,9 +474,14 @@ def _finish_batch(client, state: Path, jobs: list[tuple[Example, str]], model: s
         writer.write(_row(ex.id, model, labels, out, errors, usage, usd, task, {"batch": batch_id}))
         n += 1
     writer.close()
-    if saved["held"] and "batch-hold" not in booked:
-        ledger.add({"ts": time.time(), "task": task, "model": model, "id": "batch-hold", "cost": -saved["held"],
-                    "batch": batch_id})
+    c = b.request_counts
+    if len(ids) != (expected := c.succeeded + c.errored + c.canceled + c.expired):
+        raise RuntimeError(f"batch {batch_id}: {expected} sonuçtan {len(ids)} tanesi okundu; yeniden çalıştırın")
+    known = ledger.settle(saved.get("hold") or batch_id, {
+        "ts": time.time(), "task": task, "model": model, "effort": effort, "id": "batch", "batch": batch_id,
+        "requests": len(ids), "cost": total})
+    if saved.get("hold") and not known:
+        print(f"[UYARI] batch {batch_id} başka bir defterle başlatılmış; ayrılan tutar o defterde duruyor.", flush=True)
     state.unlink()
     return ids, n
 

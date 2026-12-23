@@ -311,6 +311,10 @@ def test_exclude_file_without_messages_stops_the_run(tmp_path: Path):
     _clean(tmp_path, "eski", ["Kargom üç gündür gelmedi."], "--eval-n", "0")
     with pytest.raises(ValueError, match="no message"):
         _clean(tmp_path, "yeni", ["Faturam yanlış geldi."], "--exclude", f"{tmp_path / 'eski' / 'train.jsonl'}:metin")
+    for text in ("123456", "<AD> <TEL>"):                                            # a wrong field: ids or tags only
+        (tmp_path / "id.jsonl").write_text(json.dumps({"state": text}) + "\n", encoding="utf-8")
+        with pytest.raises(ValueError, match="no message"):
+            _clean(tmp_path, "yeni", ["Faturam yanlış geldi."], "--exclude", str(tmp_path / "id.jsonl"))
 
 
 def test_masked_key_ignores_personal_data_only():
@@ -320,6 +324,8 @@ def test_masked_key_ignores_personal_data_only():
     assert masked_key("Ayşe Kaya 12345") == "" and masked_key("teşekkürler Ayşe Kaya") == ""
     assert masked_key("Ayşe Kaya kargom gelmedi") == masked_key("<AD> kargom gelmedi") != ""
     assert masked_key("kodum ABCDEF ama çalışmıyor") == masked_key("kodum <KOD> ama çalışmıyor") == masked_key("kodum A1B2C3 ama çalışmıyor")
+    assert masked_key("KODUM ABCDEF AMA ÇALIŞMIYOR") == masked_key("KODUM <KOD> AMA ÇALIŞMIYOR")
+    assert masked_key("siparişim ONAYLI görünüyor") != masked_key("siparişim HATALI görünüyor")
     assert all(re.search(r"\d", replace_tags("<KOD>", random.Random(s), Counter())[0]) for s in range(60))
 
 
@@ -337,6 +343,7 @@ def test_a_near_copy_of_an_eval_message_never_stays_in_train(tmp_path: Path):
 
 def test_review_file_skips_only_the_fake_values(tmp_path: Path):
     _clean(tmp_path, "inceleme", ["Paketimi <AD> yerine <ADRES> adresindeki Turgut almış, geri istiyorum.",
-                                  "Lütfen paketimi gönderin."], "--eval-n", "0")
+                                  "Lütfen paketimi gönderin.", "hâlâ paketimi bekliyorum", "Dün paketimi iade ettim"],
+           "--eval-n", "0")
     review = (tmp_path / "inceleme" / "review.tsv").read_text(encoding="utf-8").splitlines()[1:]
     assert review[0].split("\t")[1] == "Turgut"

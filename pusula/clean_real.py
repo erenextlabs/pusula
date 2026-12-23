@@ -232,17 +232,15 @@ def dedupe_key(text: str) -> str:
 _FAKE_PHRASES = re.compile("|".join(map(re.escape, [*FAKE_ADDRESSES, *FAKE_COMPANIES])) + r"|\b\d{1,2} (?:"
                            + "|".join(MONTHS_TR) + r")\b")
 _FAKE_NAMES = re.compile(r"\b(?:" + "|".join([*FIRST, *LAST]) + r")\b")
-_LETTER_CODE = re.compile(r"\b[A-Z]{6}\b")         # a fake <KOD> of an earlier file that happens to hold no digit
+# A fake <KOD> of an earlier file that happens to hold no digit: six capitals that do not read like a Turkish word.
+_LETTER_CODE = re.compile(r"\b(?=[A-Z]*(?:[QWX]|[B-DF-HJ-NP-TV-Z]{3}))[A-Z]{6}\b")
 
 
 def masked_key(text: str) -> str:
     """Dedupe key of a message with "0" for every piece of personal data: two anonymizations of one message, which hold
     different fake names and numbers, share it. Empty when fewer than three words, or fewer than two besides the
     personal data, are left: too little to recognize a message."""
-    patterns = [EMAIL, URL, IBAN, PLATE, HANDLE, _FAKE_PHRASES, _FAKE_NAMES, TAG_RE]
-    if not text.isupper():
-        patterns.append(_LETTER_CODE)
-    for pattern in patterns:
+    for pattern in (EMAIL, URL, IBAN, PLATE, HANDLE, _FAKE_PHRASES, _FAKE_NAMES, TAG_RE, _LETTER_CODE):
         text = pattern.sub(" 0 ", text)
     words = dedupe_key(re.sub(r"\S*\d\S*", " 0 ", text)).split()
     words = [w for i, w in enumerate(words) if w != "0" or words[i - 1:i] != ["0"]]      # "Ayşe Kaya" is one piece
@@ -490,7 +488,7 @@ def load_exclude_keys(specs: Sequence[str]) -> set[str]:
             if text:
                 text = _normalize_text(fix_mojibake(text) or text)
                 key = dedupe_key(text)
-                found += bool(key)
+                found += not is_meaningless(text)
                 keys |= {key, masked_key(text)}
         if not found:
             raise ValueError(f"--exclude {path}: no message in the field {field!r}")

@@ -29,7 +29,7 @@ LAST = ["Yılmaz", "Kaya", "Demir", "Şahin", "Çelik", "Yıldız", "Aydın", "�
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 URL = re.compile(r"\bhttps?://\S+|\bwww\.\S+", re.I)
 IBAN = re.compile(r"\bTR\s?\d{2}(?:\s?\d{4}){5}\s?\d{2}\b", re.I)
-CARD = re.compile(r"\b(?:\d[ .-]?){13,19}\b")
+CARD = re.compile(r"\b(?:\d[ .-]?){13,}")          # may hold more than the card: see card_spans
 PHONE = re.compile(r"(?<!\d)(?:\+?90[\s.-]?)?\(?0?5\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)"
                    r"|(?<!\d)(?:\+?90[\s.-]?)?\(?0?[234]\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)")
 TCKN = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")
@@ -80,13 +80,26 @@ def unmark(text: str) -> str:
     return text.replace(OPEN, "").replace(CLOSE, "")
 
 
-def card_span(raw: str) -> Optional[tuple[int, int]]:
-    """The longest run of whole digit groups that is a valid card number: a number written next to the card is not
-    part of it."""
+def card_spans(raw: str) -> list[tuple[int, int]]:
+    """The valid card numbers in a row of digit groups, each a run of whole groups: a number written next to a card is
+    not part of it. Where two runs overlap, the longer one counts."""
     groups = [m.span() for m in re.finditer(r"\d+", raw)]
-    runs = [(s, e) for i, (s, _) in enumerate(groups) for _, e in groups[i:]
-            if 13 <= len(d := re.sub(r"\D", "", raw[s:e])) <= 19 and luhn_ok(d)]
-    return max(runs, key=lambda r: r[1] - r[0], default=None)
+    runs = []
+    for i, (s, _) in enumerate(groups):
+        if raw[s] == "0":                              # a phone number; no card starts with 0
+            continue
+        digits = ""
+        for a, e in groups[i:]:
+            digits += raw[a:e]
+            if len(digits) > 19:
+                break
+            if len(digits) >= 13 and luhn_ok(digits):
+                runs.append((s, e))
+    spans: list[tuple[int, int]] = []
+    for s, e in sorted(runs, key=lambda r: r[0] - r[1]):
+        if all(e <= a or s >= b for a, b in spans):
+            spans.append((s, e))
+    return sorted(spans)
 
 
 class Anonymizer:
@@ -101,9 +114,11 @@ class Anonymizer:
     def _count(self, kind: str) -> None:
         self.counts[kind] = self.counts.get(kind, 0) + 1
 
-    def _name(self, full: bool) -> str:
-        first = self.rng.choice(FIRST)
-        return f"{first} {self.rng.choice(LAST)}" if full else first
+    def _name(self, real: str = "") -> str:
+        """A fake name with as many words as ``real`` and none of its words."""
+        words = real.split()
+        first, last = (self.rng.choice([n for n in names if n not in words]) for names in (FIRST, LAST))
+        return f"{first} {last}" if len(words) > 1 else first
 
     def __call__(self, text: str) -> str:
         r = self.rng
@@ -120,16 +135,16 @@ class Anonymizer:
                 return make(m)
             text = pattern.sub(repl, text)
 
-        sub(EMAIL, "eposta", lambda m: f"{self._name(False).lower()}{r.randint(10, 99)}@ornek.com.tr")
+        sub(EMAIL, "eposta", lambda m: f"{self._name().lower()}{r.randint(10, 99)}@ornek.com.tr")
         sub(URL, "url", lambda m: "https://ornek.com.tr/sayfa")
         sub(IBAN, "iban", lambda m: "TR" + "".join(str(r.randint(0, 9)) for _ in range(24)))
 
         def card(m):
             raw = m.group(0)
-            if not (span := card_span(raw)):
-                return raw
-            self._count("kart")
-            return raw[:span[0]] + "4" + "".join(str(r.randint(0, 9)) for _ in range(15)) + raw[span[1]:]
+            for s, e in reversed(card_spans(raw)):
+                self._count("kart")
+                raw = raw[:s] + "4" + "".join(str(r.randint(0, 9)) for _ in range(15)) + raw[e:]
+            return raw
         text = CARD.sub(card, text)
         sub(TCKN, "tckn", lambda m: fake_tckn(r), tckn_ok)
         sub(PHONE, "telefon", lambda m: f"05{r.randint(30, 59)} {r.randint(100, 999)} {r.randint(10, 99)} {r.randint(10, 99)}")
@@ -140,7 +155,7 @@ class Anonymizer:
         def name_repl(m):
             self._count("isim")
             name = next(g for g in m.groups() if g)
-            return m.group(0).replace(name, OPEN + self._name(" " in name) + CLOSE)
+            return m.group(0).replace(name, OPEN + self._name(name) + CLOSE)
         self.marked = NAME_CUE.sub(name_repl, text)
         return unmark(self.marked)
 
@@ -163,15 +178,16 @@ def _capitalized(text: str) -> Iterable[tuple[str, bool]]:
         yield word, word.isupper() or bool(SENTENCE_START.search(text[max(0, m.start() - 2):m.start()]))
 
 
-def ordinary_words(texts: Iterable[str]) -> set[str]:
-    """Lower-cased words that these texts write in lower case more often than with a capital inside a sentence: a word
-    of the language ("kargom") and not a name, which people mostly capitalize."""
+def ordinary_words(texts: Iterable[str], at_least: int = 3) -> set[str]:
+    """Lower-cased words that ``at_least`` of these texts write in lower case, and more texts than write them with a
+    capital inside a sentence: a word of the language ("kargom") and not a name, which people mostly capitalize. In a
+    small file few words reach that, so more is listed for the person who checks."""
     lower: Counter[str] = Counter()
     capital: Counter[str] = Counter()
     for text in texts:
-        lower.update(w for w in re.findall(r"[^\W\d_]{3,}", text) if w == tr_lower(w))
-        capital.update(tr_lower(w) for w, styled in _capitalized(text) if not styled)
-    return {w for w, n in lower.items() if n > capital[w]}
+        lower.update({w for w in re.findall(r"[^\W\d_]{3,}", text) if w == tr_lower(w)})
+        capital.update({tr_lower(w) for w, styled in _capitalized(text) if not styled})
+    return {w for w, n in lower.items() if n >= at_least and n > capital[w]}
 
 
 def needs_review(text: str, ordinary: Optional[AbstractSet[str]] = None) -> list[str]:

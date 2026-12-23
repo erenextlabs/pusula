@@ -1,3 +1,5 @@
+import unicodedata
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -72,6 +74,7 @@ def test_near_copies_finds_copies_across_batches():
     assert curate.near_copies(texts, refs, 0.9, batch=2) == [False, True]
     assert curate.near_copies(texts, [], 0.9) == [False, False]
     assert curate.near_copies(["İADE İSTİYORUM", "IŞIK YANMIYOR"], ["iade istiyorum", "ışık yanmıyor"], 0.99) == [True, True]
+    assert curate.near_copies([unicodedata.normalize("NFD", "İADE İSTİYORUM")], ["iade istiyorum"], 0.99) == [True]
 
 
 def test_curate_drops_train_copies_of_the_test_split(monkeypatch, tmp_path, example):

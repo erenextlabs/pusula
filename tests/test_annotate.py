@@ -79,13 +79,15 @@ def test_agreement_and_ledger(tmp_path):
     assert agreement(ra, rb) == {"q": (1, 2)}
     led = Ledger(tmp_path / "spend.jsonl", cap=1.0)
     led.add({"cost": 0.6})
-    assert led.room() and not led.room(reserve=0.5)
     other = Ledger(tmp_path / "spend.jsonl", cap=1.0)
     assert other.total == 0.6
     # two runs that share the file see each other's costs at once and never hold the same money
-    assert other.hold(lambda left: left * 0.75, {"id": "batch-hold"}) == pytest.approx(0.3)
-    assert led.hold(lambda left: left, {"id": "batch-hold"}) == pytest.approx(0.1)
-    assert not other.room() and other.total == pytest.approx(1.0)
+    key, usd = other.hold(lambda left: left * 0.75, {})
+    assert usd == pytest.approx(0.3) and led.hold(lambda left: left, {})[1] == pytest.approx(0.1)
+    assert led.hold(lambda left: left if left > 1e-9 else 0.0, {}) == ("", 0.0)
+    # the real cost takes the place of its hold once, whoever books it
+    assert led.settle(key, {"cost": 0.2}) and other.settle(key, {"cost": 0.2}) and other.total == pytest.approx(0.9)
+    assert not led.settle("another ledger's hold", {"cost": 0.1}) and led.total == pytest.approx(1.0)
     with (tmp_path / "spend.jsonl").open("a", encoding="utf-8") as f:
         f.write('{"cost": 5, "id"')                                      # a crash cut this line short
     led.add({"cost": 0.25})
@@ -183,7 +185,7 @@ class _Batches:
     """Stand-in for client.messages.batches: every request succeeds and uses ``output`` tokens."""
 
     def __init__(self, reply, output):
-        self.sent, self.reply, self.output, self.error = [], reply, output, None
+        self.sent, self.reply, self.output, self.error, self.missing = [], reply, output, None, 0
 
     def create(self, requests):
         from types import SimpleNamespace
@@ -194,9 +196,10 @@ class _Batches:
         return SimpleNamespace(id=f"b{len(self.sent)}")
 
     def retrieve(self, batch_id):
-        from types import SimpleNamespace
+        from types import SimpleNamespace as S
 
-        return SimpleNamespace(processing_status="ended")
+        n = len(self.sent[int(batch_id[1:]) - 1]) + self.missing
+        return S(processing_status="ended", request_counts=S(succeeded=n, errored=0, canceled=0, expired=0))
 
     def results(self, batch_id):
         from types import SimpleNamespace as S
@@ -224,47 +227,100 @@ def _batch(tmp_path, monkeypatch, cap, output, n=5, error=None, batches=None):
 
 def test_a_batch_never_costs_more_than_the_cap(tmp_path, monkeypatch):
     # one request costs at most 16,000 output tokens at half price: 0.16 USD and a little input
-    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.9, output=16000)
-    assert sent == [["m0", "m1"]] and done == 2 and 0.31 < total < 0.4      # 0.5 USD stays free for other requests
+    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.4, output=16000)
+    assert sent == [["m0", "m1"]] and done == 2 and 0.31 < total < 0.4
 
 
 def test_batches_go_on_while_the_real_cost_leaves_room(tmp_path, monkeypatch):
-    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.9, output=1000)
+    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.4, output=1000)
     assert [i for b in sent for i in b] == [f"m{i}" for i in range(5)] and len(sent) > 1 and done == 5
     assert abs(total - 5 * 0.01) < 1e-6                                  # the held amounts are released
     assert not (tmp_path / "out.jsonl.batch").exists()
 
 
 def test_nothing_is_sent_when_the_cap_is_reached(tmp_path, monkeypatch):
-    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.6, output=1000)
+    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.1, output=1000)
     assert sent == [] and done == 0 and total == 0
 
 
 def test_a_cut_batch_is_charged_once_and_in_full(tmp_path, monkeypatch):
-    from pusula import annotate
-
-    cost_of_one = 0.01
     batches = _Batches(json.dumps(_two_annotators(tmp_path, {})), 1000)
     batches.sent = [["m0", "m1", "x9"]]                                  # x9: a message of another sample
-    state, book = tmp_path / "out.jsonl.batch", tmp_path / "ledger.jsonl"
-    state.write_text(json.dumps({"id": "b1", "held": 0.3, "model": "claude-opus-5-6"}))
-    ledger = annotate.Ledger(book, 0.6)
-    ledger.add({"id": "batch-hold", "cost": 0.3})
-    ledger.add({"id": "m0", "cost": cost_of_one, "batch": "b1"})         # the run was cut after this charge
-    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.6, output=1000, n=2, batches=batches)
-    assert done == 2 and len(sent) == 1 and total == pytest.approx(3 * cost_of_one)
-    state.write_text(json.dumps({"id": "b1", "held": 0.3, "model": "claude-opus-5-6"}))      # cut before the unlink
-    assert _batch(tmp_path, monkeypatch, cap=0.6, output=1000, n=0, batches=batches)[2] == pytest.approx(total)
-    assert not state.exists()
+    state = tmp_path / "out.jsonl.batch"
+    key, _ = Ledger(tmp_path / "ledger.jsonl", 0.6).hold(lambda left: 0.3, {})
+
+    def run(n, hold=key):
+        state.write_text(json.dumps({"id": "b1", "hold": hold, "model": "claude-opus-5-6"}))
+        return _batch(tmp_path, monkeypatch, cap=0.6, output=1000, n=n, batches=batches)
+
+    batches.missing = 1                                                  # the connection closed before the last result
+    with pytest.raises(RuntimeError, match="4 sonuçtan 3"):
+        run(2)
+    assert state.exists() and Ledger(tmp_path / "ledger.jsonl", 0.6).total == pytest.approx(0.3)
+    batches.missing = 0
+    sent, done, total = run(2)
+    assert done == 2 and len(sent) == 1 and total == pytest.approx(0.03) and not state.exists()
+    assert run(0)[2] == pytest.approx(0.03)                              # cut before the state file was deleted
+    assert run(0, hold="of another ledger")[2] == pytest.approx(0.06)    # its cost is added, no hold is given back
 
 
-def test_the_held_amount_goes_back_only_when_the_batch_was_refused(tmp_path, monkeypatch):
-    refused = type("BadRequestError", (Exception,), {"status_code": 400})()
-    for error, held in ((refused, False), (TimeoutError(), True)):
+def test_one_output_file_has_one_batch_run(tmp_path, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    with (tmp_path / "out.jsonl").open("ab") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(RuntimeError, match="başka bir çalıştırma"):
+            _batch(tmp_path, monkeypatch, cap=0.9, output=1000)
+
+
+REFUSED = type("BadRequestError", (Exception,), {"status_code": 400})()
+
+
+def test_the_hold_of_a_batch_goes_back_only_when_it_was_refused(tmp_path, monkeypatch):
+    for error, held in ((REFUSED, False), (TimeoutError(), True)):
         with pytest.raises(type(error)):
-            _batch(tmp_path, monkeypatch, cap=0.9, output=1000, error=error)
-        total = sum(json.loads(x)["cost"] for x in (tmp_path / "ledger.jsonl").read_text().splitlines())
-        assert (total > 0.1) is held and total < 0.4
+            _batch(tmp_path, monkeypatch, cap=0.4, output=1000, error=error)
+        assert (Ledger(tmp_path / "ledger.jsonl", 0.4).total > 0.1) is held
+
+
+def _requests(tmp_path, monkeypatch, cap, call, n=12, workers=4):
+    """Runs ``n`` realtime requests; returns the number of rows written and the ledger total."""
+    from pusula import annotate
+
+    monkeypatch.setattr(annotate, "make_client", lambda: None)
+    monkeypatch.setattr(annotate, "_call", call)
+    jobs = [(Example(id=f"m{i}", state="Kartım kayıp.", questions={}), "Mesaj") for i in range(n)]
+    ledger = Ledger(tmp_path / "ledger.jsonl", cap)
+    done = annotate.run_requests(jobs, "claude-opus-5-6", "Kurallar", str(tmp_path / "out.jsonl"), ledger, "high", workers,
+                                 "label", check=lambda ex, out: ({}, []))
+    return done, Ledger(tmp_path / "ledger.jsonl", cap).total
+
+
+def test_parallel_requests_never_pass_the_cap_together(tmp_path, monkeypatch):
+    import time
+
+    def call(client, params):
+        time.sleep(0.02)
+        return reply, {"output_tokens": 16000}, "end_turn"               # 0.32 USD, the most a request can cost
+
+    reply = '{"note": ""}'
+    done, total = _requests(tmp_path, monkeypatch, 1.0, call)
+    assert done == 3 and total == pytest.approx(0.96)
+    reply = "no JSON"                                                    # the first message takes the money that is left
+    done, total = _requests(tmp_path, monkeypatch, 1.7, call)
+    assert done == 1 and total == pytest.approx(1.6)                     # its paid reply is written, although it is bad
+
+
+def test_a_request_without_an_answer_keeps_its_hold_and_stops_the_run(tmp_path, monkeypatch):
+    calls = []
+
+    def call(client, params, error):
+        calls.append(1)
+        raise error
+
+    done, total = _requests(tmp_path, monkeypatch, 9.0, lambda c, p: call(c, p, TimeoutError()))
+    assert done == 0 and len(calls) == 1 and 0.32 < total < 0.33
+    done, total = _requests(tmp_path, monkeypatch, 9.0, lambda c, p: call(c, p, REFUSED))
+    assert done == 0 and len(calls) == 13 and total < 0.33               # refused ones cost nothing, the others go on
 
 
 def test_an_unclear_drop_is_neither_true_nor_false():
