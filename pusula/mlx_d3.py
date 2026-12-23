@@ -510,16 +510,17 @@ def model_hashes(mlx: str | Path, adapter: str | Path | None = None) -> dict[str
     return {"mlx_sha256": _folder_sha256(mlx), "adapter_sha256": _folder_sha256(adapter) if adapter else None}
 
 
-def report_matches_models(report: str | Path, mlx: str | Path, adapter: str | Path | None,
-                          data: str | Path, limit: int, *, base_answer: bool = False, causal: bool = False) -> bool:
+def report_matches_models(report: str | Path, mlx: str | Path, adapter: str | Path | None, data: str | Path,
+                          limit: int, *, base_answer: bool = False, causal: bool = False, seed: int = 0) -> bool:
+    """Whether a report holds the results of this run; one without its data hash or without a question does not."""
     try:
         old = json.loads(Path(report).read_text(encoding="utf-8"))
-        expected = {"base_answer": base_answer, "limit": limit or None, "causal": causal}
-        if not isinstance(old, dict) or any(key not in old or old[key] != value for key, value in expected.items()):
+        if not isinstance(old, dict) or not old.get("n"):
             return False
-        if "data_sha256" in old and old["data_sha256"] != _sha256(data):
-            return False
-        return all(key in old and old[key] == value for key, value in model_hashes(mlx, adapter).items())
+        expected = {"base_answer": base_answer, "limit": limit or None, "causal": causal, "data_sha256": _sha256(data),
+                    **model_hashes(mlx, adapter)}
+        return (all(key in old and old[key] == value for key, value in expected.items())
+                and old.get("seed") == (seed if limit else None))
     except (OSError, ValueError):
         return False
 
@@ -652,7 +653,8 @@ def run_eval(a) -> None:
     report = {"model": ("pusula-d3" if a.adapter and not a.base else "d3-base") + "-mlx", "mlx": shown_path(a.mlx),
               "adapter": shown_path(a.adapter), "base_answer": a.base, "data": a.data, "reference": source,
               "mlx_sha256": trace["mlx_sha256"], "adapter_sha256": trace["adapter_sha256"],
-              "data_sha256": trace["data_sha256"], "limit": a.limit or None, "causal": a.causal, **score(rows)}
+              "data_sha256": trace["data_sha256"], "limit": a.limit or None, "seed": trace["seed"], "causal": a.causal,
+              **score(rows)}
     if n:
         report["speed"] = {"questions_per_s": round(n / (time.time() - t0), 3),
                            "prompt_tokens_per_s": round(tokens / (time.time() - t0), 1)}

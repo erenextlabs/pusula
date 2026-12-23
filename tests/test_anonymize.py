@@ -78,6 +78,29 @@ def test_review_lists_a_real_name_that_equals_a_fake_one():
     assert "Turgut" in needs_review(Anonymizer(1)(f"Paketi {OPEN}Turgut{CLOSE} almış."))     # typed by a user
 
 
+def test_phone_and_iban_in_any_grouping_are_replaced():
+    a = Anonymizer(seed=3)
+    out = a("beni 0532 12 34 567 ya da +90 532 1 234 567 numarasından arayın, ibanım tr33-0006-1005-1978-6457-8413-26")
+    assert not re.search("34 567|234 567|8413", out) and a.counts == {"telefon": 2, "iban": 1}
+
+
+def test_review_lists_what_the_rules_cannot_replace():
+    for text, found in (("adım ali kaya, beni arayın", "adım ali"), ("tc kimlik numaram 100 000 001 46", "100 000 001 46"),
+                        ("mail adresim ali.kaya@[192.0.2.1]", "ali.kaya@[192.0.2.1]")):
+        a = Anonymizer(seed=0)
+        a(text)
+        assert needs_review(a.marked, set()) == [found]
+    a = Anonymizer(seed=0)
+    a("tel 0532 123 45 67, mail ali@site.com, TC 10000000146, kart 4111 1111 1111 1111")
+    assert needs_review(a.marked, {"tel"}) == []                             # the fake values themselves are not listed
+
+
+def test_a_fake_value_is_not_replaced_again():
+    for seed in range(50):
+        a = Anonymizer(seed)
+        assert tckn_ok(re.search(r"\d+", a("TC 10000000146"))[0]) and a.counts == {"tckn": 1}
+
+
 def test_a_number_next_to_a_card_does_not_hide_it():
     for text in ("kart 4111 1111 1111 1111.2 kere çekildi", "2 kez 4111-1111-1111-1111 çekildi", "3.4111 1111 1111 1111 1 kart",
                  "2026 4111 1111 1111 1111", "12.05.2026 4111 1111 1111 1111 250.75 TL"):

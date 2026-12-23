@@ -94,6 +94,47 @@ def test_agreement_and_ledger(tmp_path):
     assert led.total == pytest.approx(1.25) == Ledger(tmp_path / "spend.jsonl", cap=1.0).total
 
 
+@pytest.mark.parametrize("row", ['{"settles": "h"}', '{"settles": "h", "cost": NaN}', '{"cost": "0.1"}', '{"cost": -1}'])
+def test_a_row_without_a_readable_cost_stops_the_run(tmp_path, row):
+    (tmp_path / "spend.jsonl").write_text('{"hold": "h", "cost": 0.8}\n' + row + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="bedeli okunamıyor"):
+        Ledger(tmp_path / "spend.jsonl", cap=1.0)
+
+
+def test_a_hold_is_on_the_disk_before_the_call_is_sent(tmp_path, monkeypatch):
+    import os
+
+    led, synced = Ledger(tmp_path / "spend.jsonl", cap=1.0), []
+    monkeypatch.setattr(os, "fsync", lambda fd: synced.append(os.fstat(fd).st_size))
+    led.hold(lambda left: 0.5, {})
+    assert synced == [(tmp_path / "spend.jsonl").stat().st_size]
+
+
+def test_processes_that_run_at_the_same_time_never_pass_the_cap(tmp_path):
+    import subprocess
+    import sys
+
+    pytest.importorskip("fcntl")
+    code = """
+import sys, time
+from pathlib import Path
+from pusula.annotate import Ledger
+folder, me = Path(sys.argv[1]), sys.argv[2]
+ledger = Ledger(folder / "spend.jsonl", cap=1.0)
+def amount(left):
+    time.sleep(0.02)                       # the other processes come in here when the file has no lock
+    return 0.1 if left > 0.099 else 0.0
+(folder / f"ready{me}").touch()
+while len(list(folder.glob("ready*"))) < 4:
+    time.sleep(0.005)
+while ledger.hold(amount, {})[0]:
+    pass
+"""
+    procs = [subprocess.Popen([sys.executable, "-c", code, str(tmp_path), str(i)]) for i in range(4)]
+    assert [p.wait(timeout=60) for p in procs] == [0] * 4
+    assert Ledger(tmp_path / "spend.jsonl", cap=1.0).total == pytest.approx(1.0)
+
+
 def test_check_questions_sizes():
     from pusula.annotate import check_questions
 

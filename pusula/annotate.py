@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -102,7 +103,9 @@ class Ledger:
                 row = json.loads(line)
             except ValueError:                         # an empty line, or a line that a crash cut short
                 continue
-            usd = row.get("cost", 0.0)
+            usd = row.get("cost")
+            if not isinstance(usd, (int, float)) or not 0 <= usd < math.inf:
+                raise ValueError(f"{self.path}: bu satırın bedeli okunamıyor, düzeltilmeden istek gönderilmez: {row}")
             if "hold" in row:
                 self._holds[row["hold"]] = usd
             if "settles" in row:
@@ -115,6 +118,7 @@ class Ledger:
         cut = f.read(1) not in (b"", b"\n")
         f.write(("\n" * cut + json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
         f.flush()
+        os.fsync(f.fileno())                           # a hold is on the disk before its call is sent
         self._read(f)
 
     def left(self) -> float:

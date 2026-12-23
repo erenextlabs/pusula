@@ -9,9 +9,10 @@ Everything runs on this machine; nothing is sent anywhere.
 
 Detected: e-mail, phone, T.C. kimlik no, IBAN, card number (Luhn), licence plate, URL, @handle, long digit runs
 (order/customer/student numbers) and names after a cue word ("adım", "ben", "Sayın", "... Bey/Hanım"). Names elsewhere
-and street addresses cannot be found reliably by rules: every line where capitalized words remain is written to the
-review file for a person to check before the data leaves this machine. A fake name is left out only where this module
-put it. The first word of a sentence and a word in capitals are listed unless the file mostly writes them in lower case.
+and street addresses cannot be found reliably by rules: every line where capitalized words, a lower-case name cue
+("adım ali"), an @ or ten digits in a row of groups remain is written to the review file for a person to check before
+the data leaves this machine. A fake value is left out only where this module put it. The first word of a sentence and a
+word in capitals are listed unless the file mostly writes them in lower case.
 """
 from __future__ import annotations
 
@@ -28,9 +29,10 @@ LAST = ["Yılmaz", "Kaya", "Demir", "Şahin", "Çelik", "Yıldız", "Aydın", "�
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 URL = re.compile(r"\bhttps?://\S+|\bwww\.\S+", re.I)
-IBAN = re.compile(r"\bTR\s?\d{2}(?:\s?\d{4}){5}\s?\d{2}\b", re.I)
+IBAN = re.compile(r"\bTR(?:[\s.-]?\d){24}\b", re.I)
 CARD = re.compile(r"\b(?:\d[ .-]?){13,}")          # may hold more than the card: see card_spans
-PHONE = re.compile(r"(?<!\d)(?:\+?90[\s.-]?)?\(?0?5\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)"
+# a mobile number in any grouping, a landline only in the usual one: other numbers start with 2, 3 or 4 too
+PHONE = re.compile(r"(?<!\d)(?:\+?90[\s.-]?)?\(?0?5\d{2}\)?(?:[\s.-]?\d){7}(?!\d)"
                    r"|(?<!\d)(?:\+?90[\s.-]?)?\(?0?[234]\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)")
 TCKN = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")
 PLATE = re.compile(r"\b(0[1-9]|[1-7]\d|8[01])\s?[A-ZÇĞİÖŞÜ]{1,3}\s?\d{2,4}\b")
@@ -39,6 +41,10 @@ DIGITS = re.compile(r"(?<!\d)(?<!\d[.,])\d{6,}(?!\d|[.,]\d)")  # not inside 1.23
 NAME_CUE = re.compile(r"(?i:\b(?:adım|ismim|benim adım|ben)\s+)([A-ZÇĞİÖŞÜ][a-zçğıöşü]+(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü]+)?)"
                       r"|(?i:\bsayın\s+)([A-ZÇĞİÖŞÜ][a-zçğıöşü]+(?:\s+[A-ZÇĞİÖŞÜ][a-zçğıöşü]+)?)"
                       r"|\b([A-ZÇĞİÖŞÜ][a-zçğıöşü]+)\s+(?:Bey|Hanım|bey|hanım)\b")
+
+# What may still be personal data after the replacements, for the person who checks: "adım ali" in lower case ("adım" is
+# also a step, so it is not replaced), an address in another form, and ten or more digits in groups.
+LEFTOVER = re.compile(r"(?i:\b(?:adım|ismim)\s+)[a-zçğıöşü]{2,}|\S*@\S*|\d(?:[\s./()-]{0,2}\d){9,}")
 
 
 def luhn_ok(digits: str) -> bool:
@@ -74,6 +80,7 @@ def fake_tckn(rng: random.Random) -> str:
 # Private-use characters around a value that replaced personal data: the review skips exactly these places.
 OPEN, CLOSE = "\ue000", "\ue001"
 INSERTED = re.compile(f"{OPEN}[^{CLOSE}]*{CLOSE}")
+FAKE_PARTS = re.compile(f"({INSERTED.pattern})")       # splits a text into fake values and the rest
 
 
 def unmark(text: str) -> str:
@@ -103,7 +110,7 @@ def card_spans(raw: str) -> list[tuple[int, int]]:
 
 
 class Anonymizer:
-    """Calling it returns the text with fake values; ``marked`` is the same text with the fake names between OPEN and
+    """Calling it returns the text with fake values; ``marked`` is the same text with each fake value between OPEN and
     CLOSE, for needs_review."""
 
     def __init__(self, seed: int = 0):
@@ -124,16 +131,18 @@ class Anonymizer:
         r = self.rng
         text = unmark(text)
 
-        def sub(pattern, kind, make, check=None):
-            nonlocal text
+        def replace(pattern, repl):
+            nonlocal text                              # a later pattern never changes a value that is already fake
+            text = "".join(p if p.startswith(OPEN) else pattern.sub(repl, p) for p in FAKE_PARTS.split(text))
 
+        def sub(pattern, kind, make, check=None):
             def repl(m):
                 raw = m.group(0)
                 if check and not check(re.sub(r"\D", "", raw)):
                     return raw
                 self._count(kind)
-                return make(m)
-            text = pattern.sub(repl, text)
+                return OPEN + make(m) + CLOSE
+            replace(pattern, repl)
 
         sub(EMAIL, "eposta", lambda m: f"{self._name().lower()}{r.randint(10, 99)}@ornek.com.tr")
         sub(URL, "url", lambda m: "https://ornek.com.tr/sayfa")
@@ -143,9 +152,9 @@ class Anonymizer:
             raw = m.group(0)
             for s, e in reversed(card_spans(raw)):
                 self._count("kart")
-                raw = raw[:s] + "4" + "".join(str(r.randint(0, 9)) for _ in range(15)) + raw[e:]
+                raw = raw[:s] + OPEN + "4" + "".join(str(r.randint(0, 9)) for _ in range(15)) + CLOSE + raw[e:]
             return raw
-        text = CARD.sub(card, text)
+        replace(CARD, card)
         sub(TCKN, "tckn", lambda m: fake_tckn(r), tckn_ok)
         sub(PHONE, "telefon", lambda m: f"05{r.randint(30, 59)} {r.randint(100, 999)} {r.randint(10, 99)} {r.randint(10, 99)}")
         sub(PLATE, "plaka", lambda m: f"{r.randint(1, 81):02d} {''.join(r.choice('ABCDEFGHJKLMNPRSTUVYZ') for _ in range(2))} {r.randint(100, 999)}")
@@ -156,8 +165,9 @@ class Anonymizer:
             self._count("isim")
             name = next(g for g in m.groups() if g)
             return m.group(0).replace(name, OPEN + self._name(name) + CLOSE)
-        self.marked = NAME_CUE.sub(name_repl, text)
-        return unmark(self.marked)
+        replace(NAME_CUE, name_repl)
+        self.marked = text
+        return unmark(text)
 
 
 CAPITALIZED = re.compile(r"\b(?:[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,}|[A-ZÇĞİÖŞÜ]{3,})\b")
@@ -191,13 +201,15 @@ def ordinary_words(texts: Iterable[str], at_least: int = 3) -> set[str]:
 
 
 def needs_review(text: str, ordinary: Optional[AbstractSet[str]] = None) -> list[str]:
-    """Capitalized words that may be names, places or companies and that a person should check.
+    """Capitalized words that may be names, places or companies, and other possible personal data (LEFTOVER), that a
+    person should check.
 
     A value between OPEN and CLOSE was put in by this module and is skipped; a real name that equals a fake one is
     listed. The first word of a sentence and a word in capitals are listed when they are a common name or are missing
     from ``ordinary`` (see ``ordinary_words``); without ``ordinary``, only common names are."""
-    found = set()
-    for word, styled in _capitalized(INSERTED.sub(",", text)):
+    text = INSERTED.sub(",", text)
+    found = {" ".join(m.group(0).split()) for m in LEFTOVER.finditer(text)}
+    for word, styled in _capitalized(text):
         key = tr_lower(word)
         if styled and key not in COMMON_NAMES and (ordinary is None or key in ordinary):
             continue

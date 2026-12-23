@@ -40,8 +40,11 @@ log() { echo "[$(date -u +%F' '%T)] $*"; }
 done_mark() { touch "$DIR/.done/$1"; }
 is_done() { [[ -f "$DIR/.done/$1" ]]; }
 
+# The server answers and serves the model of this run; another program on the port does not count.
+vllm_ready() { curl -sf -m "$1" localhost:8000/v1/models 2>/dev/null | grep -q '"qwen"'; }
+
 start_vllm() {
-  if curl -s -m 3 localhost:8000/v1/models >/dev/null; then return; fi
+  if vllm_ready 3; then return; fi
   log "vLLM başlatılıyor: $QWEN_MODEL"
   local pid deadline remaining
   # shellcheck disable=SC2086
@@ -49,12 +52,12 @@ start_vllm() {
     --gpu-memory-utilization "$VLLM_MEM" --enable-prefix-caching --max-num-seqs 128 $VLLM_EXTRA \
     >> "$DIR/vllm.log" 2>&1 &
   pid=$!
+  echo "$pid" > "$DIR/vllm.pid"
   deadline=$((SECONDS + VLLM_WAIT))
   while kill -0 "$pid" 2>/dev/null; do
     remaining=$((deadline - SECONDS))
     (( remaining > 0 )) || break
-    if curl -s -m "$((remaining < 3 ? remaining : 3))" localhost:8000/v1/models >/dev/null &&
-       kill -0 "$pid" 2>/dev/null; then
+    if vllm_ready "$((remaining < 3 ? remaining : 3))" && kill -0 "$pid" 2>/dev/null; then
       return
     fi
     sleep 1
@@ -65,23 +68,26 @@ start_vllm() {
     log "vLLM exited before becoming ready"
   fi
   tail -n 30 "$DIR/vllm.log" >&2 || true
-  # With job control off, the background PID becomes the new process group ID.
-  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  stop_vllm
+  return 1
+}
+
+# Stops the server that this run started, with its worker processes. Other servers on the machine stay.
+stop_vllm() {
+  local pid deadline
+  pid=$(cat "$DIR/vllm.pid" 2>/dev/null) || return 0
+  rm -f "$DIR/vllm.pid"
+  # With job control off, the background PID became the process group ID. Another program may have that number by now.
+  pgrep -i -g "$pid" -f vllm >/dev/null || return 0
+  kill -TERM -- "-$pid" 2>/dev/null || true
   deadline=$((SECONDS + 10))
-  while kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; do
+  while kill -0 -- "-$pid" 2>/dev/null; do
     if (( SECONDS >= deadline )); then
-      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+      kill -KILL -- "-$pid" 2>/dev/null || true
       break
     fi
     sleep 1
   done
-  return 1
-}
-
-stop_vllm() {
-  pkill -f "vllm serve" 2>/dev/null || true
-  sleep 5
-  pkill -9 -f "VLLM::EngineCore" 2>/dev/null || true
 }
 
 for stage in $STAGES; do
@@ -104,7 +110,12 @@ for stage in $STAGES; do
       python -m pusula.teacher --d3 "$D3_DIR" --inp "$DIR/judged.jsonl" --out "$DIR/labeled.jsonl"         --sample "${D3_SAMPLE:-2000}" ;;
     build)
       # with d3 votes when the teach stage ran, otherwise generator + judge must agree
-      inp="$DIR/labeled.jsonl"; [[ -f $inp ]] || inp="$DIR/judged.jsonl"
+      inp="$DIR/judged.jsonl"
+      if is_done teach; then
+        inp="$DIR/labeled.jsonl"
+      elif [[ -f "$DIR/labeled.jsonl" ]]; then
+        log "teach yarıda kalmış: önce teach aşamasını bitirin ya da $DIR/labeled.jsonl dosyasını kaldırın"; exit 1
+      fi
       python -m pusula.dataset --inp "$inp" --out-dir "$DIR/final" ;;
     curate)
       python -m pusula.curate --data "$DIR/final" --out "$DIR/curated" ;;
@@ -116,9 +127,9 @@ for stage in $STAGES; do
       for split in "$DIR/curated/test.jsonl" "$DIR/gold/gold.jsonl" "$ROOT/benchmark/tr_decision_bench_v1.jsonl"; do
         [[ -f $split ]] || { log "$split yok, atlandı"; continue; }
         name=$(basename "$split" .jsonl)
-        [[ -f "$DIR/reports/d3_base_$name.json" ]] ||           python -m pusula.d3train eval --d3 "$D3_DIR" --data "$split" --out "$DIR/reports/d3_base_$name.json"
+        [[ -s "$DIR/reports/d3_base_$name.json" ]] ||           python -m pusula.d3train eval --d3 "$D3_DIR" --data "$split" --out "$DIR/reports/d3_base_$name.json"
         echo "d3_base $name" >> "$DIR/reports/progress.log"
-        [[ -f "$DIR/reports/pusula_d3_$name.json" ]] ||           python -m pusula.d3train eval --d3 "$D3_DIR" --adapter "$DIR/pusula-d3/best" --data "$split"             --out "$DIR/reports/pusula_d3_$name.json"
+        [[ -s "$DIR/reports/pusula_d3_$name.json" ]] ||           python -m pusula.d3train eval --d3 "$D3_DIR" --adapter "$DIR/pusula-d3/best" --data "$split"             --out "$DIR/reports/pusula_d3_$name.json"
         echo "pusula_d3 $name" >> "$DIR/reports/progress.log"
       done ;;
     *) echo "bilinmeyen aşama: $stage" >&2; exit 2 ;;

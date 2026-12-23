@@ -144,6 +144,8 @@ def test_process_rows_repairs_glued_with_vocab():
 def test_leftover_address_and_title():
     assert has_leftover_risk("Atatürk Cad. No: 5")
     assert has_leftover_risk("Çiçek Sokak 12'de oturuyorum")
+    assert has_leftover_risk("adresim lale sk. no 12/3 ankara") and has_leftover_risk("Lale Mh. Gül Cd. 7")
+    assert not has_leftover_risk("sipariş no 98 hâlâ yolda, 2 cd 3 kitap almıştım")
     assert has_leftover_risk("doç dr Funda Kurt ilgisiz")
     assert not has_leftover_risk("İstanbul Pendik'te arıza var")
     assert not has_leftover_risk("Kadıköy şubesinde bekledim")
@@ -307,6 +309,16 @@ def test_exclude_recognizes_a_message_anonymized_with_other_fake_values(tmp_path
     assert new == rows[:1] and report["dropped"] == {"onceki_veri": 2}
 
 
+def test_a_fake_name_never_equals_the_name_it_replaces():
+    def finder(texts):
+        return [[(t.index("Zeynep"), t.index("Doğan") + 5, "PER", 0.9)] for t in texts]
+
+    kw = dict(id_prefix="t", eval_n=0, strata="kanal", use_ner=True, name_finder=finder, ner_min_score=0.5)
+    for seed in range(300):
+        train, *_ = process_rows([(1, "Kargomu Zeynep Doğan teslim aldı", {"source_row": 1})], seed=seed, **kw)
+        assert not re.search("Zeynep|Doğan", train[0]["state"]), seed
+
+
 def test_exclude_file_without_messages_stops_the_run(tmp_path: Path):
     _clean(tmp_path, "eski", ["Kargom üç gündür gelmedi."], "--eval-n", "0")
     with pytest.raises(ValueError, match="no message"):
@@ -325,6 +337,7 @@ def test_masked_key_ignores_personal_data_only():
     assert masked_key("Ayşe Kaya kargom gelmedi") == masked_key("<AD> kargom gelmedi") != ""
     assert masked_key("kodum ABCDEF ama çalışmıyor") == masked_key("kodum <KOD> ama çalışmıyor") == masked_key("kodum A1B2C3 ama çalışmıyor")
     assert masked_key("KODUM ABCDEF AMA ÇALIŞMIYOR") == masked_key("KODUM <KOD> AMA ÇALIŞMIYOR")
+    assert masked_key("kodum BMOZVA ama çalışmıyor") == masked_key("Kodum: IEQH52 ama çalışmıyor") != ""
     assert masked_key("siparişim ONAYLI görünüyor") != masked_key("siparişim HATALI görünüyor")
     assert all(re.search(r"\d", replace_tags("<KOD>", random.Random(s), Counter())[0]) for s in range(60))
 

@@ -73,6 +73,26 @@ def test_legacy_namespace_and_init_length(pilot, tmp_path, tiny_engine, monkeypa
     assert json.loads((tmp_path / "init96" / "best" / "pusula.json").read_text())["max_length"] == 96
 
 
+def test_long_text_questions_are_saved_with_the_model(pilot, tmp_path):
+    from pusula.inference import DecisionEngine
+
+    def run(name, *extra):
+        T.main([*pilot, "--out", str(tmp_path / name), "--epochs", "1", *extra])
+        return DecisionEngine.load(str(tmp_path / name / "best"), device="cpu").long_text_questions
+
+    assert run("off") == frozenset()
+    assert "long_text_questions" not in json.loads((tmp_path / "off" / "best" / "pusula.json").read_text())
+    names = ["--long-text-questions", "guvenlik,kisisel_veri"]
+    assert run("on", *names) == {"guvenlik", "kisisel_veri"}
+    T.main([*pilot, "--out", str(tmp_path / "cut"), *names, "--max-steps", "2"])
+    assert run("cut", *names, "--resume") == {"guvenlik", "kisisel_veri"}
+    on = ["--init", str(tmp_path / "on" / "best")]
+    assert run("next", *on) == {"guvenlik", "kisisel_veri"} and run("next_off", *on, "--long-text-questions", "") == frozenset()
+    with pytest.raises(SystemExit, match="not a built-in question: guvenlk"):
+        run("typo", "--long-text-questions", "guvenlk")
+    assert not (tmp_path / "typo").exists()
+
+
 @pytest.mark.parametrize("total,stop", [(3, 2), (6, 2), (3, 3), (4, 2), (4, 4), (8, 5), (8, 8)])  # 4 steps per epoch
 def test_total_steps_ends_schedule_and_resumes(pilot, tmp_path, total, stop):
     """--total-steps: the LR schedule reaches 0 at that step, the run ends with best + temperatures; an interruption resumes exactly."""

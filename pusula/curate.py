@@ -62,7 +62,8 @@ def char_ngram_vectors(texts: list[str], n: int = 4, dim: int = 1 << 16):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = torch.zeros((len(texts), dim), dtype=torch.float32, device=device)
     for i, t in enumerate(texts):
-        t = unicodedata.normalize("NFC", t).replace("İ", "i").lower().translate(_FOLD)
+        # "İ".lower() is "i" with a combining dot, so a text lower-cased elsewhere may hold that dot
+        t = unicodedata.normalize("NFC", t).replace("İ", "i").replace("\u0307", "").lower().translate(_FOLD)
         t = "".join(c if c.isalnum() else " " for c in t)
         t = " ".join(t.split())
         idx = [zlib.crc32(t[k:k + n].encode()) % dim for k in range(max(1, len(t) - n + 1))]

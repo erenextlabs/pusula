@@ -28,6 +28,7 @@ from .jsonl import read_examples
 from .llm import console
 from .model import BASE_MODEL, PairEncoder, PusulaModel
 from .schema import QUESTION_TYPES, Example
+from .taxonomy import load_taxonomy
 
 NEG = -1e4  # padding logit (finite, so 0 * NEG stays 0 in the KL term)
 
@@ -276,6 +277,11 @@ def train(args) -> None:
         if not getattr(args, "anchor", None) or not (a_w > 0 or a_fw > 0):
             raise SystemExit("--anchor-exempt needs --anchor and a positive anchor weight")
         check_anchor_exempt(train_examples, exempt)
+    long_text = getattr(args, "long_text_questions", None)
+    if long_text is not None:
+        long_text = [x for x in long_text.split(",") if x]
+        if unknown := sorted(set(long_text) - set(load_taxonomy().universal)):
+            raise SystemExit(f"--long-text-questions: not a built-in question: {', '.join(unknown)}")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
 
@@ -304,6 +310,8 @@ def train(args) -> None:
     if not source:
         model = PusulaModel.from_base(args.base_model).to(device)
         model.meta.update({"base_model": args.base_model})
+    if long_text is not None:            # saved in pusula.json; without the option the setting of --init stays
+        model.meta["long_text_questions"] = long_text
     params = [
         {"params": model.encoder.parameters(), "lr": args.lr},
         {"params": model.scorer.parameters(), "lr": args.head_lr},
@@ -461,6 +469,9 @@ def main(argv=None) -> None:
     p.add_argument("--anchor-free-weight", type=float, default=0.0, help="KL weight for the --anchor-free questions")
     p.add_argument("--anchor-exempt", default="",
                    help="comma-separated source:question pairs with zero anchor weight (* matches every question of the source)")
+    p.add_argument("--long-text-questions", default=None,
+                   help='comma-separated built-in questions that the trained model answers part by part when a text is longer than '
+                        'it reads at once, e.g. "guvenlik,kisisel_veri"; for training data with long documents ("" turns it off)')
     p.add_argument("--min-risky", default="",
                    help='safety floors, e.g. "guvenlik=6,dolandiricilik=5": percent risky among the name\'s training items')
     train(p.parse_args(argv))

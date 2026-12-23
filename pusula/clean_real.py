@@ -89,7 +89,7 @@ TAG_HANDLERS: dict[str, str] = {
 
 STREET_ADDR = re.compile(
     r"(?i)\b(?:"
-    r"mah\.?|mahallesi|sok\.?|sokak|sokağı|cad\.?|cadde|caddesi|bulvarı|apt\.?|apartmanı"
+    r"mah\.?|mh\.?|mahallesi|sok\.?|sk\.?|sokak|sokağı|cad\.?|cd\.|cadde|caddesi|blv\.?|bulvarı|apt\.?|apartmanı"
     r")(?:\s+\S+){0,4}\s+\d"
 )
 ADDR_NO = re.compile(r"(?i)\bno\s*:\s*\d|\bdaire\s*:?\s*\d|\bkat\s*:\s*\d")
@@ -232,15 +232,17 @@ def dedupe_key(text: str) -> str:
 _FAKE_PHRASES = re.compile("|".join(map(re.escape, [*FAKE_ADDRESSES, *FAKE_COMPANIES])) + r"|\b\d{1,2} (?:"
                            + "|".join(MONTHS_TR) + r")\b")
 _FAKE_NAMES = re.compile(r"\b(?:" + "|".join([*FIRST, *LAST]) + r")\b")
-# A fake <KOD> of an earlier file that happens to hold no digit: six capitals that do not read like a Turkish word.
-_LETTER_CODE = re.compile(r"\b(?=[A-Z]*(?:[QWX]|[B-DF-HJ-NP-TV-Z]{3}))[A-Z]{6}\b")
+# A fake <KOD> of an earlier file that happens to hold no digit: six capitals after the word "kod", or six capitals that do
+# not read like a Turkish word.
+_LETTER_CODE = re.compile(r"(?i:(\bkod\w*\W+))[A-Z]{6}\b|\b(?=[A-Z]*(?:[QWX]|[B-DF-HJ-NP-TV-Z]{3}))[A-Z]{6}\b")
 
 
 def masked_key(text: str) -> str:
     """Dedupe key of a message with "0" for every piece of personal data: two anonymizations of one message, which hold
     different fake names and numbers, share it. Empty when fewer than three words, or fewer than two besides the
     personal data, are left: too little to recognize a message."""
-    for pattern in (EMAIL, URL, IBAN, PLATE, HANDLE, _FAKE_PHRASES, _FAKE_NAMES, TAG_RE, _LETTER_CODE):
+    text = _LETTER_CODE.sub(lambda m: f"{m.group(1) or ''} 0 ", text)
+    for pattern in (EMAIL, URL, IBAN, PLATE, HANDLE, _FAKE_PHRASES, _FAKE_NAMES, TAG_RE):
         text = pattern.sub(" 0 ", text)
     words = dedupe_key(re.sub(r"\S*\d\S*", " 0 ", text)).split()
     words = [w for i, w in enumerate(words) if w != "0" or words[i - 1:i] != ["0"]]      # "Ayşe Kaya" is one piece
@@ -266,10 +268,10 @@ def _fake_card(rng: random.Random) -> str:
             return digits
 
 
-def _tag_replacement(tag: str, rng: random.Random) -> str:
+def _tag_replacement(tag: str, rng: random.Random, real: AbstractSet[str] = frozenset()) -> str:
     kind = TAG_HANDLERS[tag]
     if kind == "isim":
-        return f"{rng.choice(FIRST)} {rng.choice(LAST)}"
+        return " ".join(rng.choice([n for n in names if tr_lower(n) not in real] or names) for names in (FIRST, LAST))
     if kind == "telefon":
         return f"05{rng.randint(30, 59)} {rng.randint(100, 999)} {rng.randint(10, 99)} {rng.randint(10, 99)}"
     if kind == "eposta":
@@ -296,10 +298,10 @@ def _tag_replacement(tag: str, rng: random.Random) -> str:
     raise KeyError(tag)
 
 
-def replace_tags(text: str, rng: random.Random, counts: Counter[str],
-                 mark: bool = False) -> tuple[str | None, str | None]:
+def replace_tags(text: str, rng: random.Random, counts: Counter[str], mark: bool = False,
+                 real: AbstractSet[str] = frozenset()) -> tuple[str | None, str | None]:
     """Replace provider tags; on unknown tag return (None, reason). ``mark`` puts each fake value between OPEN and
-    CLOSE (see needs_review)."""
+    CLOSE (see needs_review). A fake name uses none of ``real``, the lower-cased words of the original message."""
     for m in TAG_RE.finditer(text):
         tag = m.group(0)[1:-1]
         if tag not in TAG_HANDLERS:
@@ -308,7 +310,7 @@ def replace_tags(text: str, rng: random.Random, counts: Counter[str],
     def repl(m: re.Match[str]) -> str:
         tag = m.group(0)[1:-1]
         counts[f"etiket_{tag}"] += 1
-        fake = _tag_replacement(tag, rng)
+        fake = _tag_replacement(tag, rng, real)
         return OPEN + fake + CLOSE if mark else fake
 
     return TAG_RE.sub(repl, text), None
@@ -576,7 +578,8 @@ def process_rows(
             anon_counts[k] += v
         anon.counts.clear()
 
-        marked, tag_err = replace_tags(anon.marked, row_rng, tag_counts, mark=True)
+        real = {tr_lower(w) for w in WORD_RE.findall(raw_text)}
+        marked, tag_err = replace_tags(anon.marked, row_rng, tag_counts, mark=True, real=real)
         if tag_err:
             dropped.append({"source_row": meta["source_row"], "reason": tag_err, "text": raw_text})
             stats[tag_err] += 1

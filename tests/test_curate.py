@@ -27,6 +27,11 @@ def test_char_ngram_dedup_keeps_same_style_different_messages(example):
     assert keep == [0, 2]  # the punctuation/diacritics variant is a copy, the other message is not
 
 
+def test_a_copy_lower_cased_elsewhere_is_found():
+    text = "İADE İSTİYORUM, İLGİLENİN"
+    assert "\u0307" in text.lower() and curate.near_copies([text.lower(), "kargom gelmedi"], [text], 0.99) == [True, False]
+
+
 def test_hard_question_mixes_other_subdomains(monkeypatch, example, tax):
     n_intents = len(list(tax.intent_paths()))
     monkeypatch.setattr(curate, "embed", lambda texts, **k: _unit(len(texts), seed=len(texts)))

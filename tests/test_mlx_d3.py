@@ -394,10 +394,16 @@ def test_model_content_controls_resume_and_bench_skip(tmp_path, monkeypatch):
 
     proc = bench()
     assert proc.returncode == 0 and "already done, skipped" in proc.stdout
-    for field, value in (("base_answer", True), ("limit", 3), ("causal", True), ("data_sha256", "other")):
+    for field, value in (("base_answer", True), ("limit", 3), ("causal", True), ("data_sha256", "other"), ("seed", 1), ("n", 0)):
         report.write_text(json.dumps({**finished, field: value}))
         assert bench().returncode == 1
+    report.write_text(json.dumps({k: v for k, v in finished.items() if k != "data_sha256"}))
+    assert bench().returncode == 1
     report.write_text(json.dumps(finished))
+    weights.write_bytes(b"another base model")
+    assert bench().returncode == 1
+    weights.write_bytes(b"model")
+    assert bench().returncode == 0
     readout.write_bytes(b"new readout")
     with pytest.raises(SystemExit, match="adapter_sha256"):
         _resume(preds, mlx_d3.run_trace(args, "gold"), items, [0])
