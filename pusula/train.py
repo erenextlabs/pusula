@@ -418,7 +418,7 @@ def train(args) -> None:
         m = metrics(predict(model, enc, val_data, device, args.token_budget))
         console.print(f"[bold]epoch {epoch}[/bold] val macro_acc {m['macro_acc']:.4f} ece {m['ece']:.4f} "
                       f"({time.time() - t_epoch:.0f}s)")
-        log.write(json.dumps({"epoch": epoch, "val": m}, ensure_ascii=False) + "\n")
+        log.write(json.dumps({"epoch": epoch, "step": step, "val": m}, ensure_ascii=False) + "\n")  # the run's last step, also between two --log-every lines
         log.flush()
         if m["macro_acc"] > best:
             best = m["macro_acc"]

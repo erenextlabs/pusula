@@ -41,8 +41,16 @@ def test_resume_matches_full(pilot, tmp_path, stop):
             assert torch.allclose(weight, b.state_dict()[key], atol=1e-6, rtol=0)
     logs = [(path / "train_log.jsonl").read_text() for path in (full, resumed)]
     assert logs[0] == logs[1]
-    assert len([row for row in logs[0].splitlines() if "step" in json.loads(row)]) == 4
+    rows = [json.loads(row) for row in logs[0].splitlines()]
+    assert len([row for row in rows if "loss" in row]) == 4
+    assert [row["step"] for row in rows if "val" in row] == [4, 8]
     assert (full / "val_metrics.json").read_text() == (resumed / "val_metrics.json").read_text()
+
+
+def test_log_holds_the_last_step_of_a_shortened_run(pilot, tmp_path):
+    T.main([*pilot, "--out", str(tmp_path / "short"), "--total-steps", "7", "--log-every", "5"])
+    rows = [json.loads(row) for row in (tmp_path / "short" / "train_log.jsonl").read_text().splitlines()]
+    assert max(row["step"] for row in rows) == 7
 
 
 def test_init_loads_scorer(pilot, tmp_path, tiny_engine, monkeypatch):
