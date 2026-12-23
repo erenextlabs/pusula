@@ -90,12 +90,14 @@ def _read_calibration(model_dir: str) -> Optional[dict]:
 
 def _finding(answer: Mapping[str, Any]) -> float:
     """How far an answer is from the neutral one: P(true) for noul, the expected level for score, and one minus the
-    probability of the first option (for example ``guvenli``) for choice."""
+    probability of the first option (for example ``guvenli``) for choice. An answer that chose another option comes
+    before every answer that chose the first one, so a finding never gives way to a doubtful neutral part."""
     if answer["type"] == "noul":
         return answer["noul"]
     if answer["type"] == "score":
         return answer["score"]
-    return 1.0 - next(iter(answer["probabilities"].values()))
+    neutral, p = next(iter(answer["probabilities"].items()))
+    return (answer["choice"] != neutral) + 1.0 - p
 
 
 class BaseEngine:
@@ -124,7 +126,7 @@ class BaseEngine:
         The text is split into parts that the model reads whole; every part is answered, and for every question the
         answer of the part with the strongest finding is returned, together with its index in ``part``: the highest
         probability of *true* for ``noul``, the highest expected level for ``score`` and the lowest probability of the
-        first option for ``choice``. The first option should therefore be the neutral one (as ``guvenli`` is in the
+        first option for ``choice``, where a part that chose another option always comes first. The first option should therefore be the neutral one (as ``guvenli`` is in the
         built-in ``guvenlik`` question). A text that fits in one part is answered exactly as with decide()."""
         qs = _as_questions(questions)
         parts = self._parts(state, window_chars or self.default_window_chars, overlap_chars)
@@ -310,8 +312,14 @@ class DecisionEngine(BaseEngine):
     """Pusula Nano, small and fast: a TabiBERT cross-encoder distilled from the Turkish decision data."""
     def __init__(self, model: PusulaModel, tokenizer, max_length: int = 1024,
                  device: Optional[torch.device] = None, max_pairs_per_pass: int = 256,
-                 calibration: Optional[Mapping[str, Any]] = None):
+                 calibration: Optional[Mapping[str, Any]] = None, long_text_questions: Sequence[str] = ()):
         self.model = model
+        # Built-in questions that decide() answers part by part, like scan(), when the text is longer than the model
+        # reads in one pass; every other question reads the start of the text. The names come from the model's own
+        # config (``long_text_questions`` in pusula.json), because a model has to be trained for this reading.
+        if isinstance(long_text_questions, str) or not set(long_text_questions) <= set(load_taxonomy().universal):
+            raise ValueError(f"long_text_questions must be a list of built-in question names, got {long_text_questions!r}")
+        self.long_text_questions = frozenset(long_text_questions)
         # per-option biases for the built-in universal questions (calibration.json next to the model). Nano adds them
         # to the raw option logits before the temperature, so the answer is exactly the thresholded one: Nano 2.1's
         # eksik_bilgi threshold P(true) > 0.888 was chosen on the untempered softmax (11 Dec 2026).
@@ -336,7 +344,7 @@ class DecisionEngine(BaseEngine):
         path = os.path.expanduser(path)
         model, tokenizer, cfg = PusulaModel.load(path, device=dev, dtype=dtype)
         return cls(model, tokenizer, max_length=int(cfg.get("max_length", 1024)), device=dev,
-                   calibration=_read_calibration(path))
+                   calibration=_read_calibration(path), long_text_questions=cfg.get("long_text_questions") or ())
 
     @property
     def model_name(self) -> str:
@@ -359,9 +367,35 @@ class DecisionEngine(BaseEngine):
             outs.append(self.model(ids, mask).float().cpu())
         return torch.cat(outs) if outs else torch.empty(0)
 
+    def _reads_parts(self, name: str, q: Question) -> bool:
+        """True for a built-in question of ``long_text_questions``, not for another question that reuses its name."""
+        return name in self.long_text_questions and load_taxonomy().universal[name] == q
+
     def decide_many(self, requests: Sequence[tuple[str, QuestionsIn]]) -> list[dict[str, dict[str, Any]]]:
         """Answer several (state, questions) requests in as few forward passes as possible."""
         parsed = [(state, _as_questions(qs)) for state, qs in requests]
+        if not self.long_text_questions:
+            return self._answer(parsed)
+        passes: list[tuple[str, dict[str, Question]]] = []
+        owner: list[int] = []                                # the request of every pass
+        for r, (state, qs) in enumerate(parsed):
+            names = [n for n, q in qs.items() if self._reads_parts(n, q)]
+            parts = self._parts(state, self.default_window_chars, 200) if names and not self._fits(state) else []
+            if len(parts) < 2:
+                names, parts = [], []
+            todo = [(state, {n: q for n, q in qs.items() if n not in names})] + [(p, {n: qs[n] for n in names}) for p in parts]
+            todo = [t for t in todo if t[1]] or todo[:1]
+            passes += todo
+            owner += [r] * len(todo)
+        found: list[dict[str, dict[str, Any]]] = [{} for _ in parsed]
+        for r, answers in zip(owner, self._answer(passes)):
+            for n, a in answers.items():
+                if n not in found[r] or _finding(a) > _finding(found[r][n]):
+                    found[r][n] = a
+        return [{n: f[n] for n in qs} for f, (_, qs) in zip(found, parsed)]
+
+    def _answer(self, parsed: Sequence[tuple[str, dict[str, Question]]]) -> list[dict[str, dict[str, Any]]]:
+        """One answer per question from the part of each text that fits in one pass."""
         state_ids = self.enc.encode_states([s for s, _ in parsed])
         seqs, spans = [], []
         for r, (_, qs) in enumerate(parsed):
