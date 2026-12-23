@@ -9,44 +9,88 @@
 #   bash scripts/gpu_watchdog.sh <done-marker> <server-cmd> <stage-cmd> <output-file>...
 #   (pass "" as <server-cmd> for stages that need no server, e.g. d3 labeling or training)
 #
-# Environment: STALL (default 240), GRACE (default 300), CHECK (default 20),
-#              MAX_RESTARTS (default 12; then exit 1 so a real bug is not retried forever).
+# Environment: STALL (default 240), GRACE (default 300), CHECK (default 20), MAX_RESTARTS (default 12).
+#              FAST (default 120), MAX_FAST (default 2 consecutive fast crashes).
+#              ALIVE_FILE (optional progress by mtime), STAGE_LOG (optional log to tail on failure).
 set -uo pipefail
 
 DONE=$1; SERVER_CMD=$2; STAGE_CMD=$3; shift 3
 OUTPUTS=("$@")
 STALL=${STALL:-240}; GRACE=${GRACE:-300}; CHECK=${CHECK:-20}; MAX_RESTARTS=${MAX_RESTARTS:-12}
+FAST=${FAST:-120}; MAX_FAST=${MAX_FAST:-2}; ALIVE_FILE=${ALIVE_FILE:-}; STAGE_LOG=${STAGE_LOG:-}
 
 log() { echo "[$(date -u +%F' '%T)] $*"; }
 lines() { cat "${OUTPUTS[@]}" 2>/dev/null | wc -l; }
+mtime() {
+  if [[ -n $ALIVE_FILE && -f $ALIVE_FILE ]]; then
+    stat -c '%y' -- "$ALIVE_FILE" 2>/dev/null || stat -f '%m' -- "$ALIVE_FILE" 2>/dev/null
+  fi
+}
+
+stop_sessions() {
+  tmux kill-session -t stage 2>/dev/null
+  tmux kill-session -t server 2>/dev/null
+}
+
+fail() {
+  log "$1"
+  if [[ -n $STAGE_LOG && -f $STAGE_LOG ]]; then tail -n 20 -- "$STAGE_LOG"; fi
+  stop_sessions
+  exit 1
+}
 
 restart() {
   log "restart: $1"
-  tmux kill-session -t stage 2>/dev/null
-  tmux kill-session -t server 2>/dev/null
+  stop_sessions
   pkill -f "vllm serve" 2>/dev/null; pkill -f "python -m pusula" 2>/dev/null; sleep 5
   pkill -9 -f "VLLM::EngineCore" 2>/dev/null; pkill -9 -f "python -m pusula" 2>/dev/null; sleep 2
   [[ -n $SERVER_CMD ]] && tmux new-session -d -s server "$SERVER_CMD"
+  started=$(date +%s)
   tmux new-session -d -s stage "$STAGE_CMD"
 }
 
-tmux has-session -t stage 2>/dev/null || restart "start"
-last=$(lines); since=$(( $(date +%s) + GRACE ))
-restarts=0
+restarts=0; fast_crashes=0
+if [[ ! -f $DONE ]]; then
+  if tmux has-session -t stage 2>/dev/null; then
+    started=$(tmux display-message -p -t stage: '#{session_created}' 2>/dev/null)
+    [[ $started =~ ^[0-9]+$ ]] || started=$(date +%s)
+  elif [[ ! -f $DONE ]]; then
+    restart "start"
+  fi
+fi
+last=$(lines); last_mtime=$(mtime); since=$(( $(date +%s) + GRACE ))
 while [[ ! -f $DONE ]]; do
   sleep "$CHECK"
-  now=$(date +%s); cur=$(lines)
-  if [[ $cur != "$last" ]]; then
-    last=$cur; since=$now
-  elif (( now - since > STALL )); then
-    restarts=$((restarts + 1))
-    if (( restarts > MAX_RESTARTS )); then
-      log "giving up after $MAX_RESTARTS restarts at $cur lines"
-      tmux kill-session -t stage 2>/dev/null; tmux kill-session -t server 2>/dev/null
-      exit 1
+  [[ ! -f $DONE ]] || break
+  now=$(date +%s)
+  if ! tmux has-session -t stage 2>/dev/null; then
+    [[ ! -f $DONE ]] || break
+    reason="stage exited without done marker after $((now - started))s"
+    # The stage may have exited at any point since the last poll.
+    if (( now - started - CHECK < FAST )); then
+      fast_crashes=$((fast_crashes + 1))
+      if (( fast_crashes >= MAX_FAST )); then
+        fail "giving up after $fast_crashes consecutive fast crashes: $reason"
+      fi
+    else
+      fast_crashes=0
     fi
-    restart "no progress for $((now - since))s at $cur lines (restart #$restarts)"
-    since=$(( $(date +%s) + GRACE ))
+  else
+    cur=$(lines); cur_mtime=$(mtime)
+    if [[ $cur != "$last" || ( -n $cur_mtime && $cur_mtime != "$last_mtime" ) ]]; then
+      last=$cur; last_mtime=$cur_mtime; since=$now
+      continue
+    fi
+    (( now - since > STALL )) || continue
+    fast_crashes=0
+    reason="no progress for $((now - since))s at $cur lines"
   fi
+  [[ ! -f $DONE ]] || break
+  if (( restarts >= MAX_RESTARTS )); then
+    fail "giving up after $MAX_RESTARTS restarts: $reason"
+  fi
+  restarts=$((restarts + 1))
+  restart "$reason (restart #$restarts)"
+  last=$(lines); last_mtime=$(mtime); since=$(( $(date +%s) + GRACE ))
 done
 log "done marker found: $DONE ($restarts restarts)"

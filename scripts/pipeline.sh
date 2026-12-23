@@ -18,6 +18,7 @@
 # Environment (optional):
 #   N=15000  D3_SAMPLE=2000 (examples base d3 labels; 0 = all)  QWEN_MODEL=Qwen/Qwen3.8-27B-FP8  VLLM_MEM=0.90  D3_DIR=~/d3  HF_HOME=~/hf
 #   VLLM_EXTRA="--enforce-eager"   extra vLLM flags (recommended on shared/time-sliced GPUs)
+#   VLLM_WAIT=3600   seconds to wait for a newly started vLLM server
 set -euo pipefail
 
 RUN=${1:?usage: pipeline.sh <run-name> [stage ...]}; shift || true
@@ -28,6 +29,7 @@ N=${N:-15000}
 QWEN_MODEL=${QWEN_MODEL:-Qwen/Qwen3.8-27B-FP8}
 VLLM_MEM=${VLLM_MEM:-0.90}
 VLLM_EXTRA=${VLLM_EXTRA:-}
+VLLM_WAIT=${VLLM_WAIT:-3600}
 D3_DIR=${D3_DIR:-$HOME/d3}
 export HF_HOME=${HF_HOME:-$HOME/hf}
 export HF_XET_CHUNK_CACHE_SIZE_BYTES=0 TOKENIZERS_PARALLELISM=false
@@ -41,11 +43,39 @@ is_done() { [[ -f "$DIR/.done/$1" ]]; }
 start_vllm() {
   if curl -s -m 3 localhost:8000/v1/models >/dev/null; then return; fi
   log "vLLM başlatılıyor: $QWEN_MODEL"
+  local pid deadline remaining
   # shellcheck disable=SC2086
-  nohup vllm serve "$QWEN_MODEL" --served-model-name qwen --port 8000 --max-model-len 16384 \
+  setsid nohup vllm serve "$QWEN_MODEL" --served-model-name qwen --port 8000 --max-model-len 16384 \
     --gpu-memory-utilization "$VLLM_MEM" --enable-prefix-caching --max-num-seqs 128 $VLLM_EXTRA \
     >> "$DIR/vllm.log" 2>&1 &
-  until curl -s -m 3 localhost:8000/v1/models >/dev/null; do sleep 10; done
+  pid=$!
+  deadline=$((SECONDS + VLLM_WAIT))
+  while kill -0 "$pid" 2>/dev/null; do
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    if curl -s -m "$((remaining < 3 ? remaining : 3))" localhost:8000/v1/models >/dev/null &&
+       kill -0 "$pid" 2>/dev/null; then
+      return
+    fi
+    sleep 1
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    log "vLLM did not become ready within ${VLLM_WAIT}s"
+  else
+    log "vLLM exited before becoming ready"
+  fi
+  tail -n 30 "$DIR/vllm.log" >&2 || true
+  # With job control off, the background PID becomes the new process group ID.
+  kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
+  deadline=$((SECONDS + 10))
+  while kill -0 -- "-$pid" 2>/dev/null || kill -0 "$pid" 2>/dev/null; do
+    if (( SECONDS >= deadline )); then
+      kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+      break
+    fi
+    sleep 1
+  done
+  return 1
 }
 
 stop_vllm() {

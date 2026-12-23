@@ -1,5 +1,11 @@
 """MLX backend: batching, scoring, adapter keys and (on Apple silicon) the forward pass of a tiny random d3."""
+import argparse
 import json
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -318,8 +324,6 @@ def test_missing_files_checks_every_shard_of_the_index(tmp_path):
 
 
 def test_run_trace_writes_relative_paths_in_full(tmp_path, monkeypatch):
-    import argparse
-
     monkeypatch.setenv("HOME", str(tmp_path))
     for folder in ("one", "two"):
         (tmp_path / folder / "m").mkdir(parents=True)
@@ -332,12 +336,82 @@ def test_run_trace_writes_relative_paths_in_full(tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path / folder)
         traces.append(mlx_d3.run_trace(a, "gold"))
     assert traces[0]["mlx"] == "~/one/m" and traces[0]["adapter"] == "~/one/m"
+    assert traces[0]["mlx_sha256"] == traces[1]["mlx_sha256"]
     assert traces[0] != traces[1]
+
+
+def test_model_content_controls_resume_and_bench_skip(tmp_path, monkeypatch):
+    model = _model_dir(tmp_path / "models" / "d3-mlx-4bit")
+    (model / "config.json").write_text('{"pusula_mlx": {"bits": 4}}')
+    weights = model / "model.safetensors"
+    weights.write_bytes(b"model")
+    adapter = tmp_path / "models" / "pusula-adapter"
+    adapter.mkdir()
+    (adapter / "adapter_model.safetensors").write_bytes(b"adapter")
+    readout = adapter / "readout.safetensors"
+    readout.write_bytes(b"readout")
+    data = tmp_path / "bench.jsonl"
+    data.write_text("{}\n")
+    args = argparse.Namespace(mlx=str(model), adapter=str(adapter), data=str(data),
+                              base=False, limit=2, seed=0, causal=False)
+    trace = mlx_d3.run_trace(args, "gold")
+    for name in ("eval.json", "eval.preds.run.json"):
+        (model / name).write_text(json.dumps(trace))
+    assert mlx_d3.run_trace(args, "gold") == trace
+    preds = tmp_path / "4bit-pusula-n2.preds.jsonl"
+    items = [_Item("duygu", 0)]
+    row = {"i": 0, "name": "duygu", "label": 0, "probs": [1.0, 0.0]}
+    old = {k: v for k, v in trace.items() if k not in ("mlx_sha256", "adapter_sha256")}
+    tpath = mlx_d3.trace_path(preds)
+    tpath.write_text(json.dumps(old))
+    assert _resume(preds, trace, items, [0]) == {}
+    preds.write_text(json.dumps(row) + "\n")
+    assert _resume(preds, trace, items, [0]) == {0: row}
+    tpath.write_text(json.dumps(old))
+    with pytest.raises(SystemExit, match="belongs to another run"):
+        _resume(preds, trace, items, [0])
+    tpath.write_text(json.dumps(trace))
+
+    root = Path(__file__).resolve().parents[1]
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    script = shutil.copy(root / "scripts" / "mlx_bench.sh", scripts)
+    python = tmp_path / ".venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/usr/bin/env bash\nexec {shlex.quote(sys.executable)} "$@"\n')
+    python.chmod(0o755)
+    monkeypatch.setenv("PYTHONPATH", str(root))
+    monkeypatch.setenv("MODELS", str(model.parent))
+    monkeypatch.setenv("OUT", str(tmp_path))
+    monkeypatch.setenv("LIMIT", "2")
+    monkeypatch.setenv("DATA", str(data))
+    report = tmp_path / "4bit-pusula-n2.json"
+    finished = {**trace, "base_answer": False, "n": 1, "micro_acc": 1.0, "macro_acc": 1.0, "ece": 0}
+    report.write_text(json.dumps(finished))
+
+    def bench():
+        return subprocess.run(["bash", script, "4bit-pusula"], capture_output=True, text=True, timeout=5)
+
+    proc = bench()
+    assert proc.returncode == 0 and "already done, skipped" in proc.stdout
+    for field, value in (("base_answer", True), ("limit", 3), ("causal", True), ("data_sha256", "other")):
+        report.write_text(json.dumps({**finished, field: value}))
+        assert bench().returncode == 1
+    report.write_text(json.dumps(finished))
+    readout.write_bytes(b"new readout")
+    with pytest.raises(SystemExit, match="adapter_sha256"):
+        _resume(preds, mlx_d3.run_trace(args, "gold"), items, [0])
+    proc = bench()
+    assert proc.returncode == 1
+    assert all(str(path) in proc.stdout for path in (report, preds, tpath))
+    assert "Move these three files together or use another OUT" in proc.stdout
+    assert json.loads(report.read_text()) == finished
+    (model / "config.json").write_text('{"pusula_mlx": {"bits": 4}, "changed": true}')
+    assert mlx_d3.run_trace(args, "gold")["mlx_sha256"] != trace["mlx_sha256"]
 
 
 def test_eval_takes_the_lock_before_it_loads_the_model(tmp_path, monkeypatch):
     pytest.importorskip("mlx.core")
-    import argparse
 
     def no_load(*args, **kwargs):
         raise AssertionError("the model was loaded although the preds file is in use")

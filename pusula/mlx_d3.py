@@ -490,6 +490,40 @@ def _sha256(path) -> str:
     return h.hexdigest()
 
 
+def _folder_sha256(path: str | Path) -> str:
+    """Hash the relative names and contents of weights, configs and tokenizer files."""
+    root = Path(path).expanduser()
+    names = (set(COPY_FILES) - {"LICENSE", "NOTICE"}) | {
+        "config.json", "generation_config.json", "adapter_config.json", "pusula_d3.json",
+        "added_tokens.json", "special_tokens_map.json", "tokenizer.model", "spiece.model",
+        "sentencepiece.bpe.model", "vocab.txt", "vocab.bpe", "chat_template.json",
+    }
+    files = sorted(p.name for p in root.iterdir()
+                   if (p.name in names or p.name.endswith((".safetensors", ".index.json", ".tiktoken"))) and p.is_file())
+    if not files:
+        raise ValueError(f"{root} has no model or config files")
+    manifest = [(name, _sha256(root / name)) for name in files]
+    return hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def model_hashes(mlx: str | Path, adapter: str | Path | None = None) -> dict[str, Optional[str]]:
+    return {"mlx_sha256": _folder_sha256(mlx), "adapter_sha256": _folder_sha256(adapter) if adapter else None}
+
+
+def report_matches_models(report: str | Path, mlx: str | Path, adapter: str | Path | None,
+                          data: str | Path, limit: int, *, base_answer: bool = False, causal: bool = False) -> bool:
+    try:
+        old = json.loads(Path(report).read_text(encoding="utf-8"))
+        expected = {"base_answer": base_answer, "limit": limit or None, "causal": causal}
+        if not isinstance(old, dict) or any(key not in old or old[key] != value for key, value in expected.items()):
+            return False
+        if "data_sha256" in old and old["data_sha256"] != _sha256(data):
+            return False
+        return all(key in old and old[key] == value for key, value in model_hashes(mlx, adapter).items())
+    except (OSError, ValueError):
+        return False
+
+
 def run_trace(a, source: str) -> dict:
     """What fixes the rows of an `eval` run: a preds file is resumed only by a run with the same trace."""
     def full(path: Optional[str]) -> Optional[str]:   # relative paths from two folders must not look the same
@@ -499,7 +533,8 @@ def run_trace(a, source: str) -> dict:
     meta = json.loads((mlx / "config.json").read_text(encoding="utf-8")).get("pusula_mlx", {})
     return {"mlx": full(a.mlx), "bits": meta.get("bits"), "group_size": meta.get("group_size"),
             "adapter": full(a.adapter), "data_sha256": _sha256(a.data), "label_source": source,
-            "base": bool(a.base), "limit": a.limit or None, "seed": a.seed if a.limit else None, "causal": bool(a.causal)}
+            "base": bool(a.base), "limit": a.limit or None, "seed": a.seed if a.limit else None, "causal": bool(a.causal),
+            **model_hashes(mlx, a.adapter)}
 
 
 def trace_path(preds: Path) -> Path:
@@ -518,7 +553,7 @@ def resume_rows(f, preds: Path, trace: dict, items: list, index: list[int]) -> d
                              "remove it or use another --out")
         old = json.loads(tpath.read_text(encoding="utf-8"))
         if old != trace:
-            diff = sorted(k for k in trace.keys() | old.keys() if old.get(k) != trace.get(k))
+            diff = sorted(k for k in trace.keys() | old.keys() if k not in old or k not in trace or old[k] != trace[k])
             raise SystemExit(f"{preds} belongs to another run (differs in {', '.join(diff)}): remove it or use another --out")
     if text and not text.endswith("\n"):
         text = text[: text.rfind("\n") + 1]
@@ -582,9 +617,10 @@ def run_eval(a) -> None:
     preds.parent.mkdir(parents=True, exist_ok=True)
     # the lock comes first: a second run on the same file stops before it loads the model
     with locked_append(preds) as f:  # resumable: items already predicted are not run again
-        decider = MLXDecider.load(a.mlx, adapter=a.adapter, causal=a.causal)
         examples = read_examples(a.data)
         source = a.label_source or ("gold" if any("gold" in ex.labels for ex in examples) else "final")
+        trace = run_trace(a, source)
+        decider = MLXDecider.load(a.mlx, adapter=a.adapter, causal=a.causal)
         items = build_items(examples, decider, source, None)
         flags = base_template_flags(examples, source)
         if len(flags) != len(items):
@@ -593,7 +629,7 @@ def run_eval(a) -> None:
         if a.limit and a.limit < len(items):
             index = sorted(random.Random(a.seed).sample(index, a.limit))
         t0, tokens, n = time.time(), 0, 0
-        done = resume_rows(f, preds, run_trace(a, source), items, index)
+        done = resume_rows(f, preds, trace, items, index)
         todo = [i for i in index if i not in done]
         console.print(f"{len(index)} items, {len(done)} done, {len(todo)} to run ({decider.model.__class__.__module__})")
         for batch in batches([len(items[i].ids) for i in todo], a.token_budget):
@@ -615,7 +651,8 @@ def run_eval(a) -> None:
     rows = [done[i] for i in index]
     report = {"model": ("pusula-d3" if a.adapter and not a.base else "d3-base") + "-mlx", "mlx": shown_path(a.mlx),
               "adapter": shown_path(a.adapter), "base_answer": a.base, "data": a.data, "reference": source,
-              "limit": a.limit or None, "causal": a.causal, **score(rows)}
+              "mlx_sha256": trace["mlx_sha256"], "adapter_sha256": trace["adapter_sha256"],
+              "data_sha256": trace["data_sha256"], "limit": a.limit or None, "causal": a.causal, **score(rows)}
     if n:
         report["speed"] = {"questions_per_s": round(n / (time.time() - t0), 3),
                            "prompt_tokens_per_s": round(tokens / (time.time() - t0), 1)}

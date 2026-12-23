@@ -49,16 +49,31 @@ status() {
 }
 
 run_one() {
-  local run=$1 bits kind n mlx budget extra=()
+  local run=$1 bits kind n mlx budget adapter="" extra=()
   [[ $run =~ ^(4|6|8)bit-(base|pusula)$ ]] || { echo "unknown run: $run"; exit 2; }
   bits=${BASH_REMATCH[1]}; kind=${BASH_REMATCH[2]}
   n=$(name "$run")
   mlx="$MODELS/d3-mlx-${bits}bit"
   if [[ $bits == 8 ]]; then budget=${TOKEN_BUDGET:-1024}; else budget=${TOKEN_BUDGET:-4096}; fi
-  [[ $kind == pusula ]] && extra=(--adapter "$MODELS/pusula-adapter")
+  if [[ $kind == pusula ]]; then
+    adapter="$MODELS/pusula-adapter"
+    extra=(--adapter "$adapter")
+  fi
   [[ $LIMIT != 0 ]] && extra+=(--limit "$LIMIT")
 
-  if [[ -f "$OUT/$n.json" ]]; then log "$n already done, skipped"; return; fi
+  if [[ -f "$OUT/$n.json" ]]; then
+    if "$PY" -c 'import sys
+from pusula.mlx_d3 import report_matches_models
+report, mlx, adapter, data, limit = sys.argv[1:]
+sys.exit(not report_matches_models(report, mlx, adapter, data, int(limit)))' \
+      "$OUT/$n.json" "$mlx" "$adapter" "$DATA" "$LIMIT"; then
+      log "$n already done, skipped"
+      return
+    fi
+    log "The report does not match this benchmark run. Move these three files together or use another OUT."
+    printf '  %s\n' "$OUT/$n.json" "$OUT/$n.preds.jsonl" "$OUT/$n.preds.run.json"
+    exit 1
+  fi
 
   # convert writes into $mlx.partial and renames it only when every required file is there;
   # a directory that still lacks one (made by an older convert) is converted again.
