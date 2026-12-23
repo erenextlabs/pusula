@@ -209,3 +209,50 @@ def test_nano_long_text_questions_come_from_the_model_config(tiny_engine, monkey
     for cfg, want in (({}, frozenset()), ({"long_text_questions": ["guvenlik"]}, frozenset({"guvenlik"}))):
         monkeypatch.setattr(PusulaModel, "load", classmethod(lambda cls, *a, _c=cfg, **k: (tiny_engine.model, tiny_engine.enc.tok, _c)))
         assert DecisionEngine.load("/nonexistent", device="cpu").long_text_questions == want
+
+
+def _q(instructions, a="Var", b="Yok"):
+    return {"q": {"type": "choice", "instructions": instructions, "criteria": {"a": a, "b": b}}}
+
+
+def test_nano_says_when_it_did_not_read_everything(tiny_engine):
+    short, long, long_q = tiny_engine.decide_many([
+        ("Merhaba", _q("Risk?")), ("Merhaba " * 100, _q("Risk?")), ("Selam", _q("Risk?", b="Yok " * 170))])
+    assert "truncated" not in short["q"]
+    assert long["q"]["truncated"] == ["state"]
+    assert "question" in long_q["q"]["truncated"]
+
+
+def test_nano_flags_the_text_as_soon_as_one_token_is_left_out(tiny_engine):
+    question = _q("Risk?")
+    room = 128 - 3 - max(map(len, tiny_engine._options(_as_question(question))))
+    assert "truncated" not in tiny_engine.decide("x" * 4 * room, question)["q"]
+    assert tiny_engine.decide("x" * 4 * room + "y", question)["q"]["truncated"] == ["state"]
+
+
+def _as_question(qs):
+    from pusula.inference import _as_questions
+
+    return _as_questions(qs)["q"]
+
+
+def test_nano_refuses_a_question_whose_options_look_the_same_once_cut(tiny_engine):
+    from pusula.schema import QuestionTooLong
+
+    with pytest.raises(QuestionTooLong):
+        tiny_engine.decide("Merhaba", _q("Uzun soru " * 70))
+    # the user's own options with one and the same text are not a matter of length
+    assert tiny_engine.decide("Merhaba", _q("Risk?", a="Aynı", b="Aynı"))["q"]["choice"] == "a"
+
+
+def test_server_answers_422_for_a_question_that_is_too_long(tiny_engine):
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from pusula.serve import create_app
+
+    client = TestClient(create_app(engine=tiny_engine))
+    r = client.post("/v1/systemone", json={"state": "Merhaba", "questions": _q("Uzun soru " * 70)})
+    assert r.status_code == 422 and "çok uzun" in r.json()["detail"]
+    r = client.post("/v1/systemone", json={"state": "Merhaba " * 100, "questions": _q("Risk?")})
+    assert r.json()["answers"]["q"]["truncated"] == ["state"]

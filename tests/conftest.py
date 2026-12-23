@@ -7,13 +7,13 @@ from pusula.taxonomy import load_taxonomy
 
 
 class FakeTokenizer:
-    """Character-level stand-in for a HF tokenizer (no downloads in tests)."""
+    """Stand-in for a HF tokenizer, one token per four characters (no downloads in tests)."""
 
     cls_token_id, sep_token_id, pad_token_id = 1, 2, 0
     bos_token_id = eos_token_id = None
 
     def __call__(self, texts, add_special_tokens=False):
-        return {"input_ids": [[3 + ord(c) % 250 for c in t[:200]] for t in texts]}
+        return {"input_ids": [[3 + sum(map(ord, t[i:i + 4])) % 250 for i in range(0, min(len(t), 800), 4)] for t in texts]}
 
     def save_pretrained(self, path):
         pass

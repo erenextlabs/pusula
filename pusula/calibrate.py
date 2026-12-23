@@ -4,10 +4,14 @@ Each calibrated question gets one additive bias per option on the log-probabilit
 is a threshold shift), fitted by minimizing the negative log-likelihood on a held-out labeled set. The bias is a
 handful of numbers, so a few hundred labeled examples are enough, and it is checked on a separate set.
 
-    # probabilities of a model on a labeled file
-    python -m pusula.calibrate predict --d3 ~/d3 --adapter pusula --data gold.jsonl --out gold_preds.jsonl
+Never fit on a set whose score is published (the gold set, the benchmark): the score would then measure the fit. The
+calibration file records the messages it was fitted on, and pusula.evaluate marks a report that shares messages with it.
+A bias belongs to one exact question, as in the engines: rows of another wording or option list are left as they are.
+
+    # probabilities of a model on a labeled file kept for calibration
+    python -m pusula.calibrate predict --d3 ~/d3 --adapter pusula --data dev.jsonl --out dev_preds.jsonl
     # fit on one set, report the effect on another
-    python -m pusula.calibrate fit --preds gold_preds.jsonl --out pusula/calibration.json \
+    python -m pusula.calibrate fit --preds dev_preds.jsonl --out pusula/calibration.json \
         --questions aciliyet,insana_devret,eylem_gerekli,kisisel_veri
     python -m pusula.calibrate score --preds bench_preds.jsonl --calibration pusula/calibration.json
 """
@@ -22,6 +26,8 @@ from typing import Optional
 
 from .jsonl import read_examples
 from .llm import console
+from .schema import question_digest, stable_id
+from .taxonomy import load_taxonomy
 
 FORMAT = "pusula-calibration-v1"
 
@@ -50,7 +56,8 @@ def predict(d3: str, adapter: Optional[str], data: str, out: str, token_budget: 
         for r, i in enumerate(batch):
             ex, name = jobs[i]
             keys = ex.questions[name].option_keys()
-            rows[i] = {"id": ex.id, "name": name, "probs": probs[r, : counts[r]].tolist(),
+            rows[i] = {"id": ex.id, "name": name, "question": question_digest(ex.questions[name]),
+                       "text": stable_id(ex.state), "probs": probs[r, : counts[r]].tolist(),
                        "label": keys.index(ex.labels[source][name])}
         batch.clear()
 
@@ -79,6 +86,20 @@ def _load(preds: str) -> dict[str, list[dict]]:
     return by_name
 
 
+def _builtin(rows: list[dict], name: str) -> list[dict]:
+    """The rows that ask the built-in question ``name`` exactly as it is today, the only ones the engines calibrate."""
+    if any("question" not in r for r in rows):
+        raise ValueError(f"{name}: predictions without a question fingerprint; run `predict` again")
+    q = load_taxonomy().universal.get(name)
+    return [r for r in rows if q is not None and r["question"] == question_digest(q)]
+
+
+def fitted_on(calibration: Optional[dict], states: list[str]) -> int:
+    """How many of these texts the calibration was fitted on."""
+    used = set((calibration or {}).get("fit_texts", ()))
+    return sum(stable_id(s) in used for s in states)
+
+
 def apply_bias(probs: list[float], bias: list[float]) -> list[float]:
     z = [math.log(max(p, 1e-12)) + b for p, b in zip(probs, bias)]
     m = max(z)
@@ -91,13 +112,15 @@ def fit(preds: str, out: str, questions: list[str], l2: float = 0.01) -> dict:
     import torch
 
     by_name = _load(preds)
-    calib = {"format_id": FORMAT, "questions": {}}
+    calib = {"format_id": FORMAT, "questions": {}, "fit_file": Path(preds).name, "fit_texts": []}
+    used: set[str] = set()
     for name in questions:
-        rows = [r for r in by_name.get(name, [])]
+        rows = _builtin(by_name.get(name, []), name)
         if not rows:
+            console.print(f"[yellow]{name}: güncel hazır soruyla aynı satır yok, atlandı[/yellow]")
             continue
+        used |= {r["text"] for r in rows}
         k = len(rows[0]["probs"])
-        rows = [r for r in rows if len(r["probs"]) == k]
         logp = torch.tensor([[math.log(max(p, 1e-12)) for p in r["probs"]] for r in rows])
         y = torch.tensor([r["label"] for r in rows])
         b = torch.zeros(k, requires_grad=True)
@@ -116,6 +139,7 @@ def fit(preds: str, out: str, questions: list[str], l2: float = 0.01) -> dict:
         calib["questions"][name] = {"options": k, "bias": [round(v, 4) for v in bias], "fit_n": len(rows),
                                     "fit_acc_before": round(before, 4), "fit_acc_after": round(after, 4)}
         console.print(f"{name}: {len(rows)} örnek, uyum {before:.3f} → {after:.3f}, bias {[round(v, 2) for v in bias]}")
+    calib["fit_texts"] = sorted(used)
     Path(out).write_text(json.dumps(calib, ensure_ascii=False, indent=2), encoding="utf-8")
     return calib
 
@@ -127,12 +151,11 @@ def score(preds: str, calibration: str) -> dict:
     for name, rows in sorted(by_name.items()):
         acc0 = sum(max(range(len(r["probs"])), key=r["probs"].__getitem__) == r["label"] for r in rows) / len(rows)
         c = calib.get(name)
-        if c:  # rows whose option count differs from the fitted one keep their uncalibrated prediction
-            acc1 = sum(max(range(len(r["probs"])), key=(apply_bias(r["probs"], c["bias"]) if len(r["probs"]) == c["options"]
-                                                        else r["probs"]).__getitem__) == r["label"] for r in rows) / len(rows)
-        else:
-            acc1 = acc0
-        report[name] = {"n": len(rows), "acc": round(acc0, 4), "acc_calibrated": round(acc1, 4)}
+        # rows of another wording or option list keep their uncalibrated prediction, as in the engines
+        same = {id(r) for r in _builtin(rows, name) if len(r["probs"]) == c["options"]} if c else set()
+        acc1 = sum(max(range(len(r["probs"])), key=(apply_bias(r["probs"], c["bias"]) if id(r) in same
+                                                    else r["probs"]).__getitem__) == r["label"] for r in rows) / len(rows)
+        report[name] = {"n": len(rows), "n_calibrated": len(same), "acc": round(acc0, 4), "acc_calibrated": round(acc1, 4)}
     macro0 = sum(v["acc"] for v in report.values()) / len(report)
     macro1 = sum(v["acc_calibrated"] for v in report.values()) / len(report)
     report["_macro"] = {"acc": round(macro0, 4), "acc_calibrated": round(macro1, 4)}

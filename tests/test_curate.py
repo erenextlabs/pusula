@@ -38,3 +38,55 @@ def test_hard_question_mixes_other_subdomains(monkeypatch, example, tax):
     own_sub = tax.domains[ex.labels["final"]["alan"]].subdomains[ex.labels["final"]["alt_alan"]].intents
     assert [k for k in q.criteria if k in own_sub] == [true]
     assert ex.labels["final"][curate.HARD_QUESTION] == true
+
+
+def _final(tax, example, path):
+    ex = example.model_copy(deep=True)
+    ex.labels["final"] = path.as_labels()
+    return ex
+
+
+def test_derived_questions_describe_the_intent_of_the_right_domain(monkeypatch, example, tax):
+    import random
+
+    from pusula import distill
+
+    monkeypatch.setattr(curate, "embed", lambda texts, **k: _unit(len(texts), seed=len(texts)))
+    paths = [p for p in tax.intent_paths() if (p.subdomain, p.intent) == ("geri_bildirim", "sikayet")]
+    assert len(paths) > 1
+    for p in paths:
+        want = tax.domains[p.domain].subdomains[p.subdomain].intents[p.intent]
+        ex = _final(tax, example, p)
+        assert curate.add_hard_question([ex], _unit(1, seed=99), k=5) == 1
+        assert distill.add_wide_intent(ex, random.Random(1))
+        for name in (curate.HARD_QUESTION, distill.WIDE_QUESTION):
+            assert ex.questions[name].criteria["sikayet"] == want
+    ex = _final(tax, example, paths[0])
+    del ex.labels["final"]["alan"]                                   # an uncertain route gets no derived question
+    assert curate.add_hard_question([ex], _unit(1, seed=99), k=5) == 0 and not distill.add_wide_intent(ex, random.Random(1))
+
+
+def test_near_copies_finds_copies_across_batches():
+    refs = [f"{i} numaralı mağazanız bugün neden kapalı acaba" for i in range(5)] + ["Kargom üç gündür gelmedi, neredeyse ağlayacağım"]
+    texts = ["Faturam çok yüksek geldi", "kargom uc gundur gelmedi neredeyse aglayacagim!"]
+    assert curate.near_copies(texts, refs, 0.9, batch=2) == [False, True]
+    assert curate.near_copies(texts, [], 0.9) == [False, False]
+    assert curate.near_copies(["İADE İSTİYORUM", "IŞIK YANMIYOR"], ["iade istiyorum", "ışık yanmıyor"], 0.99) == [True, True]
+
+
+def test_curate_drops_train_copies_of_the_test_split(monkeypatch, tmp_path, example):
+    from argparse import Namespace
+
+    from pusula.jsonl import read_examples, write_examples
+
+    monkeypatch.setattr(curate, "embed", lambda texts, **k: _unit(len(texts), seed=len(texts)))
+    states = {"train": ["Kargom üç gündür gelmedi, nerede kaldı?", "Faturam bu ay iki kat geldi, inceleyin."],
+              "val": ["Şifremi unuttum, giriş yapamıyorum."], "test": ["Kargom üç gündür gelmedi, nerede kaldı"]}
+    for split, texts in states.items():
+        rows = [example.model_copy(deep=True, update={"id": f"{split}{i}", "state": t}) for i, t in enumerate(texts)]
+        for ex in rows:
+            ex.labels["final"] = dict(ex.labels["generator"])
+        write_examples(tmp_path / "in" / f"{split}.jsonl", rows)
+    report = curate.curate(Namespace(data=str(tmp_path / "in"), out=str(tmp_path / "out"), dup=0.9, folds=1, hard_k=3))
+    assert [ex.state for ex in read_examples(tmp_path / "out" / "train.jsonl")] == states["train"][1:]
+    assert report["train"]["near_val_test"] == 1 and report["test"]["out"] == 1

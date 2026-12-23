@@ -2,7 +2,8 @@
 
 For each file, the reference label source is ``gold`` when present (gold set), else ``final``.
 On the gold set the other sources (generator, judge, d3) are scored too, so the student can be
-compared with its teacher.
+compared with its teacher. A report whose messages were also used to fit the model's calibration has
+``calibration_overlap``, the number of such messages: its score is not an independent measurement.
 
     python -m pusula.evaluate --model runs/full/model/best --data runs/full/final/test.jsonl \
         runs/full/gold/gold.jsonl --out runs/full/reports
@@ -16,6 +17,7 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+from .calibrate import fitted_on
 from .jsonl import read_examples
 from .llm import console
 from .schema import Example
@@ -78,6 +80,9 @@ def evaluate_file(engine, examples: list[Example], batch_size: int = 16) -> dict
         "ece": round(_ece(conf, oks), 4),
         "questions": questions,
     }
+    overlap = fitted_on(getattr(engine, "calibration", None), [ex.state for ex in examples])
+    if overlap:
+        report["calibration_overlap"] = overlap
     if ref_source == "gold":
         report["sources"] = {
             s: {n: round(ok / tot, 4) for n, (tot, ok) in sorted(v.items()) if tot}
@@ -115,6 +120,8 @@ def to_markdown(results: dict) -> str:
     for name, rep in results["files"].items():
         lines += [f"## {name}", "", f"Referans: `{rep['reference']}` · örnek: {rep['examples']} · "
                   f"makro doğruluk: **{rep['macro_acc']:.2%}** · ECE: {rep['ece']:.4f}", "",
+                  *([f"**Uyarı:** {rep['calibration_overlap']} mesaj modelin kalibrasyonunda da kullanılmış; bu puan "
+                     "bağımsız bir ölçüm değildir.", ""] if rep.get("calibration_overlap") else []),
                   "| soru | n | doğruluk | brier |", "|---|---:|---:|---:|"]
         for q, r in rep["questions"].items():
             lines.append(f"| {q} | {r['n']} | {r['acc']:.2%} | {r['brier']:.4f} |")

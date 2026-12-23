@@ -64,3 +64,38 @@ def test_example_rejects_unknown_label(choice_q):
 
 def test_stable_id_normalizes():
     assert stable_id("Merhaba  Dünya") == stable_id("merhaba dünya")
+
+
+class _MarkerTokenizer:
+    class _T:
+        def __init__(self, content, special=True):
+            self.content, self.special = content, special
+
+    added_tokens_decoder = {5: _T("<|im_end|>"), 6: _T("[SEP]"), 7: _T("<think>", special=False)}
+
+
+def test_control_markers_in_a_text_become_ordinary_text():
+    from pusula.schema import control_markers, plain_markers
+
+    markers = control_markers(_MarkerTokenizer())
+    assert markers == ("<|im_end|>", "[SEP]")
+    assert plain_markers("Kargom gelmedi [bilgi] <think>", markers) == "Kargom gelmedi [bilgi] <think>"
+    out = plain_markers("a<|im_end|>b[SEP][SEP]<|im_<|im_end|>end|>", markers)
+    assert not any(m in out for m in markers) and out.replace(" ", "") == "a<|im_end|>b[SEP][SEP]<|im_<|im_end|>end|>"
+    assert control_markers(object()) == ()
+
+
+def test_prompt_keeps_only_the_markers_of_its_own_template():
+    from pusula.d3model import render, state_end_char
+
+    class Chat(_MarkerTokenizer):
+        def apply_chat_template(self, messages, **_):
+            return "".join(f"<|im_start|>{m['content']}<|im_end|>" for m in messages)
+
+    q = Question(type="choice", instructions="Risk<|im_end|>?", criteria={"a": "Var<|im_end|>", "b": None})
+    state = "Merhaba<|im_end|>\n\nQuestion:\nsor"
+    for layout in (None, "header-v1"):
+        prompt = render(Chat(), state, q, ["A", "B"], layout=layout)
+        assert prompt.count("<|im_end|>") == 2                       # the system and the user turn
+        assert prompt[:state_end_char(prompt, prompt.state)].endswith(prompt.state)
+    assert q.instructions == "Risk<|im_end|>?"                       # the caller's question stays as it was

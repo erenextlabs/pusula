@@ -63,15 +63,20 @@ def test_judge_codes_beyond_26_options():
     assert decode(order, {"q": "BH"}) == {"q": "o59"}
 
 
-def test_calibrated_accuracy_keeps_rows_with_other_option_counts(tmp_path):
+def test_calibrated_accuracy_keeps_rows_of_another_question(tmp_path):
     import json
 
     from pusula.calibrate import score
+    from pusula.schema import question_digest
+    from pusula.taxonomy import load_taxonomy
+
+    now = question_digest(load_taxonomy().universal["eksik_bilgi"])
     preds = tmp_path / "p.jsonl"
-    rows = [{"id": "a", "name": "q", "probs": [0.6, 0.4], "label": 1},          # 2 options: bias flips it to correct
-            {"id": "b", "name": "q", "probs": [0.1, 0.8, 0.1], "label": 1}]     # 3 options: no bias, raw is correct
+    rows = [{"id": "a", "name": "eksik_bilgi", "question": now, "probs": [0.6, 0.4], "label": 1},   # the bias flips it to correct
+            {"id": "b", "name": "eksik_bilgi", "question": "eski", "probs": [0.6, 0.4], "label": 0}]    # another wording: no bias
     preds.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
     calib = tmp_path / "c.json"
-    calib.write_text(json.dumps({"questions": {"q": {"options": 2, "bias": [0.0, 1.0]}}}), encoding="utf-8")
+    calib.write_text(json.dumps({"questions": {"eksik_bilgi": {"options": 2, "bias": [0.0, 1.0]}}}), encoding="utf-8")
     rep = score(str(preds), str(calib))
-    assert rep["q"]["acc"] == 0.5 and rep["q"]["acc_calibrated"] == 1.0
+    assert rep["eksik_bilgi"]["acc"] == 0.5 and rep["eksik_bilgi"]["acc_calibrated"] == 1.0
+    assert rep["eksik_bilgi"]["n_calibrated"] == 1

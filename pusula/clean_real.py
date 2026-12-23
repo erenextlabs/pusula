@@ -12,6 +12,10 @@ train and eval splits. Everything runs on this machine; nothing is sent anywhere
 With --repair-glued, provider tags glued into words are repaired (see ``repair_glued``) instead of dropping the row.
 With --exclude (repeatable, ``PATH[:FIELD]``, field defaults to ``state``), rows already present in earlier raw or clean
 files are dropped as ``onceki_veri``, so a new delivery never repeats a message that is already in a train or eval split.
+A clean file holds fake names and numbers, so messages are also compared without their personal data. A file in which no
+message is found (a wrong FIELD, for example) stops the run.
+
+A train row that is nearly the same as an eval row (``--near-dup``) is dropped as ``eval_benzeri``.
 """
 from __future__ import annotations
 
@@ -26,7 +30,24 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import AbstractSet, Callable, Iterator, Sequence
 
-from .anonymize import FIRST, LAST, Anonymizer, fake_tckn, luhn_ok, needs_review
+from .anonymize import (
+    CLOSE,
+    EMAIL,
+    FIRST,
+    HANDLE,
+    IBAN,
+    LAST,
+    OPEN,
+    PLATE,
+    URL,
+    Anonymizer,
+    fake_tckn,
+    luhn_ok,
+    needs_review,
+    ordinary_words,
+    tr_lower,
+    unmark,
+)
 
 TAG_RE = re.compile(r"<[A-ZÇĞİÖŞÜ_]+>")
 # A tag glued to letters ("Ç<AD>ŞAN" for "ÇALIŞAN"): the provider replaced a name inside a word (see repair_glued).
@@ -124,10 +145,6 @@ def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", "".join(out)).strip()
 
 
-def tr_lower(s: str) -> str:
-    return s.replace("İ", "i").replace("I", "ı").casefold()
-
-
 def tr_upper(s: str) -> str:
     return s.replace("i", "İ").replace("ı", "I").upper()
 
@@ -212,6 +229,26 @@ def dedupe_key(text: str) -> str:
     return re.sub(r"\s+", " ", "".join(parts)).strip()
 
 
+_FAKE_PHRASES = re.compile("|".join(map(re.escape, [*FAKE_ADDRESSES, *FAKE_COMPANIES])) + r"|\b\d{1,2} (?:"
+                           + "|".join(MONTHS_TR) + r")\b")
+_FAKE_NAMES = re.compile(r"\b(?:" + "|".join([*FIRST, *LAST]) + r")\b")
+_LETTER_CODE = re.compile(r"\b[A-Z]{6}\b")         # a fake <KOD> of an earlier file that happens to hold no digit
+
+
+def masked_key(text: str) -> str:
+    """Dedupe key of a message with "0" for every piece of personal data: two anonymizations of one message, which hold
+    different fake names and numbers, share it. Empty when fewer than three words, or fewer than two besides the
+    personal data, are left: too little to recognize a message."""
+    patterns = [EMAIL, URL, IBAN, PLATE, HANDLE, _FAKE_PHRASES, _FAKE_NAMES, TAG_RE]
+    if not text.isupper():
+        patterns.append(_LETTER_CODE)
+    for pattern in patterns:
+        text = pattern.sub(" 0 ", text)
+    words = dedupe_key(re.sub(r"\S*\d\S*", " 0 ", text)).split()
+    words = [w for i, w in enumerate(words) if w != "0" or words[i - 1:i] != ["0"]]      # "Ayşe Kaya" is one piece
+    return "~" + " ".join(words) if len(words) >= 3 and len(words) - words.count("0") >= 2 else ""
+
+
 def is_meaningless(text: str) -> bool:
     stripped = TAG_RE.sub("", text)
     if not LETTER_RE.search(stripped):
@@ -252,7 +289,8 @@ def _tag_replacement(tag: str, rng: random.Random) -> str:
     if kind == "siparis":
         return "".join(str(rng.randint(0, 9)) for _ in range(8))
     if kind == "kod":
-        return "".join(rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") for _ in range(6))
+        code = "".join(rng.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") for _ in range(6))
+        return code if re.search(r"\d", code) else code[:-1] + "7"             # with a digit, masked_key can tell it
     if kind == "kurum":
         return rng.choice(FAKE_COMPANIES)
     if kind == "plaka":
@@ -260,8 +298,10 @@ def _tag_replacement(tag: str, rng: random.Random) -> str:
     raise KeyError(tag)
 
 
-def replace_tags(text: str, rng: random.Random, counts: Counter[str]) -> tuple[str | None, str | None]:
-    """Replace provider tags; on unknown tag return (None, reason)."""
+def replace_tags(text: str, rng: random.Random, counts: Counter[str],
+                 mark: bool = False) -> tuple[str | None, str | None]:
+    """Replace provider tags; on unknown tag return (None, reason). ``mark`` puts each fake value between OPEN and
+    CLOSE (see needs_review)."""
     for m in TAG_RE.finditer(text):
         tag = m.group(0)[1:-1]
         if tag not in TAG_HANDLERS:
@@ -270,7 +310,8 @@ def replace_tags(text: str, rng: random.Random, counts: Counter[str]) -> tuple[s
     def repl(m: re.Match[str]) -> str:
         tag = m.group(0)[1:-1]
         counts[f"etiket_{tag}"] += 1
-        return _tag_replacement(tag, rng)
+        fake = _tag_replacement(tag, rng)
+        return OPEN + fake + CLOSE if mark else fake
 
     return TAG_RE.sub(repl, text), None
 
@@ -436,16 +477,23 @@ def iter_rows(path: Path, text_field: str) -> Iterator[tuple[int, str, dict]]:
 
 
 def load_exclude_keys(specs: Sequence[str]) -> set[str]:
-    """Dedupe keys of every message in earlier files (``PATH[:FIELD]``, FIELD defaults to ``state``). Raw files go
-    through the same mojibake repair and normalization as new rows, so a re-delivered raw message matches."""
+    """Dedupe keys (``dedupe_key`` and ``masked_key``) of every message in earlier files (``PATH[:FIELD]``, FIELD
+    defaults to ``state``). Raw files go through the same mojibake repair and normalization as new rows, so a
+    re-delivered raw message matches. A file without a single usable message raises ValueError."""
     keys: set[str] = set()
     for spec in specs:
         path, sep, field = spec.rpartition(":")
         if not sep or "/" in field:
             path, field = spec, "state"
+        found = 0
         for _, text, _ in iter_rows(Path(path), field):
             if text:
-                keys.add(dedupe_key(_normalize_text(fix_mojibake(text) or text)))
+                text = _normalize_text(fix_mojibake(text) or text)
+                key = dedupe_key(text)
+                found += bool(key)
+                keys |= {key, masked_key(text)}
+        if not found:
+            raise ValueError(f"--exclude {path}: no message in the field {field!r}")
     keys.discard("")
     return keys
 
@@ -462,6 +510,7 @@ def process_rows(
     ner_min_score: float,
     repair_vocab: Vocab | None = None,
     exclude_keys: AbstractSet[str] = frozenset(),
+    near_dup: float = 0.9,
 ) -> tuple[list[dict], list[dict], list[dict], list[dict], dict]:
     """Run the cleaning pipeline; returns train, eval, dropped, review rows, and report dict."""
     anon = Anonymizer(seed)
@@ -476,6 +525,7 @@ def process_rows(
     anon_counts: Counter[str] = Counter()
 
     finder = name_finder
+    ordinary = ordinary_words(fix_mojibake(t) or t for _, t, _ in items)
 
     for _row_num, raw_text, meta in items:
         text = fix_mojibake(raw_text)
@@ -523,26 +573,40 @@ def process_rows(
             stats["kisisel_veri_supheli"] += 1
             continue
 
-        text, tag_err = replace_tags(text, row_rng, tag_counts)
+        anon(text)                            # before the tags are filled: what that step puts in stays as it is
+        for k, v in anon.counts.items():
+            anon_counts[k] += v
+        anon.counts.clear()
+
+        marked, tag_err = replace_tags(anon.marked, row_rng, tag_counts, mark=True)
         if tag_err:
             dropped.append({"source_row": meta["source_row"], "reason": tag_err, "text": raw_text})
             stats[tag_err] += 1
             continue
 
-        text = anon(text)
-        for k, v in anon.counts.items():
-            anon_counts[k] += v
-        anon.counts.clear()
-
-        if exclude_keys and dedupe_key(text) in exclude_keys:  # earlier clean files hold the anonymized text
+        text = unmark(marked)
+        # earlier clean files hold the anonymized text, with other fake values
+        if exclude_keys and not exclude_keys.isdisjoint((dedupe_key(text), masked_key(text))):
             dropped.append({"source_row": meta["source_row"], "reason": "onceki_veri", "text": raw_text})
             stats["onceki_veri"] += 1
             continue
 
-        words = needs_review(text)
+        words = needs_review(marked, ordinary)
         clean.append({"text": text, "meta": meta, "_dedupe": dkey, "_review": words})
 
     eval_idx = stratified_eval_indices(clean, eval_n, strata, seed)
+    if eval_idx and near_dup < 1:
+        from .curate import near_copies
+
+        rest = [i for i in range(len(clean)) if i not in eval_idx]
+        close = near_copies([clean[i]["text"] for i in rest], [clean[i]["text"] for i in sorted(eval_idx)], near_dup)
+        gone = {i for i, c in zip(rest, close) if c}
+        for i in sorted(gone):
+            dropped.append({"source_row": clean[i]["meta"]["source_row"], "reason": "eval_benzeri", "text": clean[i]["text"]})
+            stats["eval_benzeri"] += 1
+        kept = [i for i in range(len(clean)) if i not in gone]
+        eval_idx = {new for new, old in enumerate(kept) if old in eval_idx}
+        clean = [clean[i] for i in kept]
     seen_ids: set[str] = set()
     train: list[dict] = []
     eval_rows: list[dict] = []
@@ -608,6 +672,7 @@ def run(
     name_finder: NameFinder | None = None,
     repair: bool = False,
     exclude: Sequence[str] = (),
+    near_dup: float = 0.9,
 ) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     out_dir.chmod(0o700)
@@ -629,6 +694,7 @@ def run(
         ner_min_score=ner_min_score,
         repair_vocab=vocab,
         exclude_keys=load_exclude_keys(exclude),
+        near_dup=near_dup,
     )
     if use_ner and name_finder is None:
         report["ner_model"] = ner_model
@@ -669,6 +735,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("--repair-glued", action="store_true", help="repair tags glued into words instead of dropping the row")
     p.add_argument("--exclude", action="append", default=[], metavar="PATH[:FIELD]",
                    help="drop rows already in this earlier raw or clean file (repeatable; FIELD defaults to state)")
+    p.add_argument("--near-dup", type=float, default=0.9,
+                   help="character 4-gram cosine from which a train row counts as a copy of an eval row (1 disables)")
     a = p.parse_args(argv)
     report = run(
         a.inp,
@@ -683,6 +751,7 @@ def main(argv: list[str] | None = None) -> None:
         ner_min_score=a.ner_min_score,
         repair=a.repair_glued,
         exclude=a.exclude,
+        near_dup=a.near_dup,
     )
     print(json.dumps(report, ensure_ascii=False))
 

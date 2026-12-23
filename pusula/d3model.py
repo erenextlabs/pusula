@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from .schema import Question
+from .schema import Question, control_markers, plain_markers
 
 MAX_OPTIONS = 255
 SYSTEM_PROMPT = (
@@ -94,7 +94,10 @@ def render(tokenizer, state: str, q: Question, codes: Sequence[str], order: Opti
            layout: Optional[str] = None) -> Prompt:
     """Chat-templated prompt. `order` permutes the options shown (choice questions only). `layout` is the model's
     prompt_layout; a header lists the options in the shown order, as a request with its options in that order would."""
-    texts = option_texts(q)
+    markers = control_markers(tokenizer)
+    state = plain_markers(state or "", markers)
+    texts = [plain_markers(t, markers) for t in option_texts(q)]
+    q = q.model_copy(update={"instructions": plain_markers(q.instructions, markers)})
     if order is not None:
         texts = [texts[i] for i in order]
     if not 1 <= len(texts) <= min(MAX_OPTIONS, len(codes)):

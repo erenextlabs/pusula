@@ -13,7 +13,7 @@ from typing import Optional, Sequence
 import torch
 import torch.nn as nn
 
-from .schema import QUESTION_TYPES, Question
+from .schema import QUESTION_TYPES, Question, control_markers, plain_markers
 
 BASE_MODEL = "boun-tabilab/TabiBERT"
 FORMAT_VERSION = 1
@@ -30,6 +30,14 @@ def default_attn_implementation() -> str:
     return "sdpa"
 
 
+class OptionIds(list):
+    """Token ids of a question's options; ``cut`` tells whether one of them was longer than the model reads, and
+    ``alike`` whether that made two different options the same."""
+
+    cut: bool = False
+    alike: bool = False
+
+
 class PairEncoder:
     """Builds token ids for (question + option, state) pairs without re-tokenizing the state per option."""
 
@@ -40,11 +48,12 @@ class PairEncoder:
         self.cls_id = tokenizer.cls_token_id if tokenizer.cls_token_id is not None else tokenizer.bos_token_id
         self.sep_id = tokenizer.sep_token_id if tokenizer.sep_token_id is not None else tokenizer.eos_token_id
         self.pad_id = tokenizer.pad_token_id if tokenizer.pad_token_id is not None else 0
+        self.markers = control_markers(tokenizer)
         if self.cls_id is None or self.sep_id is None:
             raise ValueError("tokenizer needs CLS/SEP (or BOS/EOS) tokens")
 
     def _ids(self, texts: Sequence[str]) -> list[list[int]]:
-        return self.tok(list(texts), add_special_tokens=False)["input_ids"]
+        return self.tok([plain_markers(t, self.markers) for t in texts], add_special_tokens=False)["input_ids"]
 
     def encode_states(self, states: Sequence[str]) -> list[list[int]]:
         return [ids[: self.max_length] for ids in self._ids(states)]
@@ -53,9 +62,12 @@ class PairEncoder:
     def option_text(question: Question, option_text: str) -> str:
         return f"Soru: {question.instructions}\nSeçenek: {option_text}"
 
-    def encode_options(self, question: Question) -> list[list[int]]:
-        texts = [self.option_text(question, t) for t in question.option_texts()]
-        return [ids[: self.max_option_tokens] for ids in self._ids(texts)]
+    def encode_options(self, question: Question) -> OptionIds:
+        full = self._ids([self.option_text(question, t) for t in question.option_texts()])
+        out = OptionIds(ids[: self.max_option_tokens] for ids in full)
+        out.cut = any(len(ids) > self.max_option_tokens for ids in full)
+        out.alike = len(set(map(tuple, out))) < len(set(map(tuple, full)))
+        return out
 
     def join(self, option_ids: list[int], state_ids: list[int]) -> list[int]:
         room = self.max_length - len(option_ids) - 3

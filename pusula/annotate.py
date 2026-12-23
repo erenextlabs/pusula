@@ -12,7 +12,9 @@ from open-weight models (pusula.judge).
 
 Every request shares one long, fixed system prompt (policy + full taxonomy) marked for caching; only the message
 changes. Each call's real cost is computed from its usage and appended to a ledger; a run stops before the
-ledger total reaches ``--cap``. Runs resume: ids already in the output file are skipped.
+ledger total reaches ``--cap``. A batch is paid as a whole, so ``--batch`` sends only as many requests as fit under the
+cap at their highest possible cost, and holds that amount in the ledger until the real costs are known. Runs resume:
+ids already in the output file are skipped.
 """
 from __future__ import annotations
 
@@ -24,9 +26,15 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+try:
+    import fcntl
+except ImportError:                  # Windows: runs in separate processes then have no lock on the ledger
+    fcntl = None
 
 from .gold import extra_questions
 from .jsonl import JsonlWriter, read_examples, read_jsonl
@@ -55,32 +63,68 @@ def cost(model: str, usage: dict[str, int], batch: bool = False, ttl: str = "5m"
     return usd / 2 if batch else usd
 
 
+RESERVE = 0.5            # USD kept free under the cap for the requests that are already on their way
+
+
 class Ledger:
-    """Append-only spend log shared by every run (thread-safe); the cap is checked against its running total."""
+    """Append-only spend log shared by every run; the cap is checked against its running total. The file is the truth:
+    other processes append to it too, so each use reads what is new, and each append holds a lock on the file."""
 
     def __init__(self, path: str | Path, cap: float):
         self.path = Path(path)
         self.cap = cap
+        self.total = 0.0
+        self._at = 0                          # bytes of the file that are in ``total``
         self._lock = threading.Lock()
-        self._refresh()
+        self.left()
 
-    def _refresh(self) -> None:
-        # the file is the truth: parallel runs (other processes) append to it too
-        self.total = sum(r.get("cost", 0.0) for r in read_jsonl(self.path))
-        self._read_at = time.time()
+    @contextmanager
+    def _open(self):
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("ab+") as f:
+                if fcntl:
+                    fcntl.flock(f, fcntl.LOCK_EX)      # released when the file is closed
+                self._read(f)
+                yield f
+
+    def _read(self, f) -> None:
+        if f.seek(0, os.SEEK_END) < self._at:          # the file was replaced
+            self.total, self._at = 0.0, 0
+        f.seek(self._at)
+        for line in f:
+            self._at += len(line)
+            try:
+                self.total += json.loads(line).get("cost", 0.0)
+            except ValueError:                         # an empty line, or a line that a crash cut short
+                pass
+
+    def _append(self, f, row: dict) -> None:
+        f.seek(max(0, f.seek(0, os.SEEK_END) - 1))
+        cut = f.read(1) not in (b"", b"\n")
+        f.write(("\n" * cut + json.dumps(row, ensure_ascii=False) + "\n").encode("utf-8"))
+        f.flush()
+        self._read(f)
+
+    def left(self) -> float:
+        with self._open():
+            return self.cap - self.total
 
     def room(self, reserve: float = 0.0) -> bool:
-        if time.time() - self._read_at > 20:
-            with self._lock:
-                self._refresh()
-        return self.total + reserve < self.cap
+        return self.left() > reserve
 
     def add(self, row: dict) -> None:
-        with self._lock:
-            self.total += row["cost"]
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self.path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        with self._open() as f:
+            self._append(f, row)
+
+    def hold(self, amount: Callable[[float], float], row: dict) -> float:
+        """Append ``row`` with the cost ``amount(what is left under the cap)``, if any, in one step: two runs can never
+        hold the same money."""
+        with self._open() as f:
+            usd = amount(self.cap - self.total)
+            if usd > 0:
+                self._append(f, {**row, "cost": usd})
+            return usd
 
 
 # ---- prompts ------------------------------------------------------------------------------
@@ -235,6 +279,12 @@ def _row(ex_id: str, model: str, labels: dict, out: Optional[dict], errors: list
             "usage": usage, "cost": round(usd, 6), **(extra or {})}
 
 
+def _drop(row: dict) -> Optional[bool]:
+    """Whether the annotator found the message unanswerable; None when the reply holds neither true nor false."""
+    v = row.get("drop")
+    return False if v is None else {"true": True, "false": False}.get(str(v).strip().lower())
+
+
 def run_requests(jobs: list[tuple[Example, str]], model: str, system: str, out_path: str, ledger: Ledger,
                  effort: Optional[str], workers: int, task: str, check=None, tries: int = 3) -> int:
     """Realtime calls: one sequential call writes the cache, then a thread pool reads it. ``check(ex, out)`` returns
@@ -249,7 +299,7 @@ def run_requests(jobs: list[tuple[Example, str]], model: str, system: str, out_p
         ex, user = job
         best = None
         for _ in range(tries):
-            if stop.is_set() or not ledger.room(reserve=0.5):
+            if stop.is_set() or not ledger.room(RESERVE):
                 stop.set()
                 return
             params = request_params(model, system, user, effort)
@@ -286,42 +336,103 @@ def run_requests(jobs: list[tuple[Example, str]], model: str, system: str, out_p
     return n_done[0]
 
 
+def highest_batch_cost(model: str, params: dict) -> float:
+    """Upper estimate of one batch request: no cache hit, the whole output limit used, and one token for every two
+    UTF-8 bytes of the prompt (Turkish text has fewer)."""
+    prompt = "".join(b["text"] for b in params["system"]) + "".join(m["content"] for m in params["messages"])
+    return cost(model, {"cache_creation_input_tokens": len(prompt.encode("utf-8")) // 2 + 100,
+                        "output_tokens": params["max_tokens"]}, batch=True, ttl="1h")
+
+
 def run_batch(jobs: list[tuple[Example, str]], model: str, system: str, out_path: str, ledger: Ledger,
               effort: Optional[str], task: str, poll: int = 30) -> int:
-    """Message Batches API (half price; cache hits are best effort, so the cache uses the 1-hour TTL)."""
+    """Message Batches API (half price; cache hits are best effort, so the cache uses the 1-hour TTL). The jobs go out
+    in batches that fit under the cap at their highest possible cost; a batch left over from a cut run comes first."""
     client = make_client()
-    tax = load_taxonomy()
     state = Path(out_path + ".batch")
-    if state.exists():
-        batch_id = state.read_text().strip()
-    else:
-        reqs = [{"custom_id": ex.id, "params": request_params(model, system, user, effort, ttl="1h")}
-                for ex, user in jobs]
-        batch_id = client.messages.batches.create(requests=reqs).id
-        state.write_text(batch_id)
-        print(f"batch {batch_id}: {len(reqs)} istek", flush=True)
+    todo, n = list(jobs), 0
+    while todo or state.exists():
+        sent: set[str] = set()
+        if not state.exists():
+            reqs: list[dict] = []
+
+            def fill(left: float) -> float:
+                held = 0.0
+                for ex, user in todo:
+                    params = request_params(model, system, user, effort, ttl="1h")
+                    usd = highest_batch_cost(model, params)
+                    if held + usd >= left - RESERVE:
+                        break
+                    held += usd
+                    reqs.append({"custom_id": ex.id, "params": params})
+                return held
+
+            # held before sending: a run that is cut here holds too much, never too little
+            hold = {"ts": time.time(), "task": task, "model": model, "id": "batch-hold"}
+            held = ledger.hold(fill, hold)
+            if not reqs:
+                print(f"[DURDU] harcama tavanı ${ledger.cap:.2f} (toplam ${ledger.total:.2f}); {len(todo)} mesaj "
+                      "gönderilmedi", flush=True)
+                break
+            try:                             # no automatic second try: it could start a second, paid batch
+                batch_id = client.with_options(max_retries=0).messages.batches.create(requests=reqs).id
+            except Exception as e:
+                status = getattr(e, "status_code", None) or 0
+                if 400 <= status < 500 or status in (503, 529):              # refused: nothing was started
+                    ledger.add({**hold, "cost": -held})
+                else:
+                    print(f"[UYARI] toplu işin başlayıp başlamadığı bilinmiyor; ${held:.2f} defterde ayrılmış kaldı. "
+                          "Konsolda iş yoksa batch-hold satırını defterden silin.", flush=True)
+                raise
+            state.write_text(json.dumps({"id": batch_id, "held": held, "model": model}), encoding="utf-8")
+            sent = {r["custom_id"] for r in reqs}
+            print(f"batch {batch_id}: {len(reqs)} istek, en çok ${held:.2f}", flush=True)
+        ids, written = _finish_batch(client, state, jobs, model, out_path, ledger, effort, task, poll)
+        n += written
+        todo = [(ex, user) for ex, user in todo if ex.id not in ids | sent]
+    return n
+
+
+def _finish_batch(client, state: Path, jobs: list[tuple[Example, str]], model: str, out_path: str, ledger: Ledger,
+                  effort: Optional[str], task: str, poll: int) -> tuple[set[str], int]:
+    """Wait for the batch in ``state``, write its results and replace its held amount with the real costs. Every result
+    is charged once, also after a cut run and when its message is not in ``jobs``. Returns the ids the batch held (a
+    failed one is sent again by the next run) and the number of rows written."""
+    tax = load_taxonomy()
+    text = state.read_text(encoding="utf-8").strip()
+    saved = json.loads(text) if text.startswith("{") else {"id": text, "held": 0.0}   # older runs wrote only the id
+    batch_id, model = saved["id"], saved.get("model", model)
     while (b := client.messages.batches.retrieve(batch_id)).processing_status != "ended":
         print(f"batch {b.processing_status}: {b.request_counts}", flush=True)
         time.sleep(poll)
     by_id = {ex.id: ex for ex, _ in jobs}
+    booked = {r.get("id") for r in read_jsonl(ledger.path) if r.get("batch") == batch_id}
     writer = JsonlWriter(out_path)
     n = 0
+    ids: set[str] = set()
     for r in client.messages.batches.results(batch_id):
-        ex = by_id.get(r.custom_id)
-        if ex is None or r.result.type != "succeeded":
+        ids.add(r.custom_id)
+        if r.result.type != "succeeded":
             continue
         msg = r.result.message
         usage = _usage(msg.usage)
         usd = cost(model, usage, batch=True, ttl="1h")
-        ledger.add({"ts": time.time(), "task": task, "model": model, "effort": effort, "id": ex.id, "usage": usage,
-                    "cost": usd, "batch": batch_id})
+        if r.custom_id not in booked:
+            ledger.add({"ts": time.time(), "task": task, "model": model, "effort": effort, "id": r.custom_id,
+                        "usage": usage, "cost": usd, "batch": batch_id})
+        ex = by_id.get(r.custom_id)
+        if ex is None:                       # already written, or a message of another sample
+            continue
         out = parse_json(_text(msg))
         labels, errors = validate(tax, ex, out) if out else ({}, ["json yok"])
         writer.write(_row(ex.id, model, labels, out, errors, usage, usd, task, {"batch": batch_id}))
         n += 1
     writer.close()
+    if saved["held"] and "batch-hold" not in booked:
+        ledger.add({"ts": time.time(), "task": task, "model": model, "id": "batch-hold", "cost": -saved["held"],
+                    "batch": batch_id})
     state.unlink()
-    return n
+    return ids, n
 
 
 # ---- commands -----------------------------------------------------------------------------
@@ -512,13 +623,16 @@ def disputed(la: dict[str, str], lb: dict[str, str]) -> list[str]:
     return names
 
 
-def adjudication_prompt(ex: Example, la: dict, lb: dict, names: list[str], rng: random.Random) -> str:
+def adjudication_prompt(ex: Example, la: dict, lb: dict, names: list[str], rng: random.Random,
+                        ask_drop: bool = False) -> str:
     first, second = (la, lb) if rng.random() < 0.5 else (lb, la)
     lines = [f"- {n}: Değerlendirici 1 = {first.get(n, '—')!r}, Değerlendirici 2 = {second.get(n, '—')!r}" for n in names]
+    if ask_drop:
+        lines.append("- drop: değerlendiricilerden yalnız biri bu mesajı cevaplanamaz buldu (true ya da false)")
     return (user_prompt(ex).rsplit("\n\n", 1)[0]
             + "\n\nİki bağımsız değerlendirici şu sorularda ayrıştı:\n" + "\n".join(lines)
             + "\n\nPolitikaya göre doğru cevabı sen belirle (iki cevaptan biri olmak zorunda değil). Yalnızca bu soruları "
-              "ve \"confidence\", \"note\" alanlarını içeren JSON cevabını ver.")
+              "ve \"confidence\", \"note\" alanlarını içeren JSON cevabını ver; soruların hiçbirini atlama.")
 
 
 def adjudicate(a) -> None:
@@ -528,32 +642,40 @@ def adjudicate(a) -> None:
     ra, rb = _load_rows(a.a), _load_rows(a.b)
     done = _load_rows(a.out)
     rng = random.Random(a.seed)
-    agreed, jobs, names_by_id = [], [], {}
+    agreed, jobs, names_by_id, drop_asked = [], [], {}, set()
     for i, ex in exs.items():
         if i not in ra or i not in rb or (i in done and (not done[i].get("errors") or refused(done[i]))):
             continue
         la, lb = ra[i]["labels"], rb[i]["labels"]
         names = disputed(la, lb)
-        drop = bool(ra[i].get("drop")) and bool(rb[i].get("drop"))
-        if not names and not ra[i].get("errors") and not rb[i].get("errors"):
+        drops = _drop(ra[i]), _drop(rb[i])
+        drop = drops == (True, True)
+        if drop or (drops == (False, False) and not names and not ra[i].get("errors") and not rb[i].get("errors")):
             agreed.append({"id": i, "model": "agree", "task": "adjudicate", "labels": la, "confidence": "high",
-                           "drop": drop, "note": "", "errors": [], "usage": {}, "cost": 0.0, "disputed": []})
+                           "drop": drop, "note": "", "errors": [], "usage": {}, "cost": 0.0,
+                           "disputed": names if drop else []})
         else:
             every = list(extra_questions(ex, blind=True)) if only_extras else [Q_DOMAIN, Q_SUBDOMAIN, Q_INTENT,
                                                                                 *tax.universal]
             names = names or [n for n in every if n not in la or n not in lb]
             names_by_id[i] = names
-            jobs.append((ex, adjudication_prompt(ex, la, lb, names, rng)))
+            if drops != (False, False):
+                drop_asked.add(i)
+            jobs.append((ex, adjudication_prompt(ex, la, lb, names, rng, ask_drop=ex.id in drop_asked)))
     with JsonlWriter(a.out) as w:
         for row in agreed:
             w.write(row)
     print(f"{len(agreed)} mesajda tam uyum, {len(jobs)} mesaj hakeme gidiyor", flush=True)
 
     def check(ex: Example, out: dict) -> tuple[dict, list[str]]:
-        base = dict(ra[ex.id]["labels"])
+        # a disputed question the adjudicator left out is an error (asked again), never the first annotator's answer
         names = names_by_id[ex.id]
-        merged = {**base, **{n: out[n] for n in names if n in out}}
-        return validate_extras(ex, merged) if only_extras else validate(tax, ex, merged)
+        merged = {**{n: v for n, v in ra[ex.id]["labels"].items() if n not in names},
+                  **{n: out[n] for n in names if n in out}}
+        labels, errors = validate_extras(ex, merged) if only_extras else validate(tax, ex, merged)
+        if ex.id in drop_asked and not isinstance(out.get("drop"), bool):
+            errors.append(f"drop={out.get('drop')!r}")
+        return labels, errors
 
     ledger = Ledger(a.ledger, a.cap)
     system = extras_system_prompt() if only_extras else system_prompt(tax)
@@ -626,7 +748,7 @@ def export(a) -> None:
     rows = [r for r in _load_rows(a.inp).values() if not r.get("errors")]
     if a.examples:  # custom-question sets: the pool's own questions with the final answers as the "gold" labels
         pool = {ex.id: ex for ex in read_examples(a.examples)}
-        keep = [r for r in rows if r["id"] in pool and not r.get("drop")]
+        keep = [r for r in rows if r["id"] in pool and _drop(r) is False]
         with JsonlWriter(a.out, mode="w") as w:
             for r in keep:
                 ex = pool[r["id"]]
@@ -635,7 +757,7 @@ def export(a) -> None:
                                 labels={"gold": {k: v for k, v in r["labels"].items() if k in qs}}))
         print(f"{len(keep)} örnek → {a.out}")
         return
-    out = [{"id": r["id"], "labels": r["labels"], "confidence": r.get("confidence"), "drop": bool(r.get("drop")),
+    out = [{"id": r["id"], "labels": r["labels"], "confidence": r.get("confidence"), "drop": _drop(r) is not False,
             "note": r.get("note") or None} for r in rows]
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"{len(out)} etiket → {a.out}")

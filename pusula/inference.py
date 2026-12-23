@@ -17,8 +17,8 @@ from typing import Any, Mapping, Optional, Sequence
 
 import torch
 
-from .model import PairEncoder, PusulaModel
-from .schema import Question, answer_from_probs
+from .model import OptionIds, PairEncoder, PusulaModel
+from .schema import Question, QuestionTooLong, answer_from_probs
 from .taxonomy import (
     Q_DOMAIN,
     Q_INTENT,
@@ -199,6 +199,7 @@ class D3Engine(BaseEngine):
         self._base_templates: Optional[list[Question]] = None
         # per-option log-prob biases for the built-in universal questions (pusula.calibrate)
         self._calibration = _builtin_calibration(calibration)
+        self.calibration = calibration
 
     # Built-in templates that own_base also sends to the base model (user decision, 31 Oct 2026). eksik_bilgi was not
     # in the v1.0 training; on the missing-information exam set the base model scored 98.0 and the v2.0 adapter 88.9
@@ -309,7 +310,13 @@ class D3Engine(BaseEngine):
 
 
 class DecisionEngine(BaseEngine):
-    """Pusula Nano, small and fast: a TabiBERT cross-encoder distilled from the Turkish decision data."""
+    """Pusula Nano, small and fast: a TabiBERT cross-encoder distilled from the Turkish decision data.
+
+    Nano reads a limited number of tokens. An answer given without reading everything has ``truncated``, a list with
+    ``"state"`` (the end of the text was not read; scan() reads it part by part) and/or ``"question"`` (the end of the
+    question with its longest option was not read). A question whose options look the same once cut is refused with
+    QuestionTooLong."""
+
     def __init__(self, model: PusulaModel, tokenizer, max_length: int = 1024,
                  device: Optional[torch.device] = None, max_pairs_per_pass: int = 256,
                  calibration: Optional[Mapping[str, Any]] = None, long_text_questions: Sequence[str] = ()):
@@ -321,13 +328,14 @@ class DecisionEngine(BaseEngine):
             raise ValueError(f"long_text_questions must be a list of built-in question names, got {long_text_questions!r}")
         self.long_text_questions = frozenset(long_text_questions)
         # per-option biases for the built-in universal questions (calibration.json next to the model). Nano adds them
-        # to the raw option logits before the temperature, so the answer is exactly the thresholded one: Nano 2.1's
-        # eksik_bilgi threshold P(true) > 0.888 was chosen on the untempered softmax (11 Dec 2026).
+        # to the raw option logits before the temperature, so the answer is exactly the thresholded one: a threshold on
+        # P(true) is chosen on the untempered softmax, on data that is neither trained on nor reported.
         self._calibration = _builtin_calibration(calibration)
+        self.calibration = calibration
         self.enc = PairEncoder(tokenizer, max_length=max_length)
         self.device = device or next(model.parameters()).device
         self.max_pairs = max_pairs_per_pass
-        self._option_cache: dict[str, list[list[int]]] = {}
+        self._option_cache: dict[str, OptionIds] = {}
         self._lock = threading.Lock()
         # room for the text next to the longest option; about 3 characters per token in Turkish text
         self.state_tokens = max_length - self.enc.max_option_tokens - 3
@@ -350,11 +358,14 @@ class DecisionEngine(BaseEngine):
     def model_name(self) -> str:
         return self.model.meta.get("name", "pusula")
 
-    def _options(self, q: Question) -> list[list[int]]:
+    def _options(self, q: Question) -> OptionIds:
         key = q.model_dump_json()
         ids = self._option_cache.get(key)
         if ids is None:
             ids = self.enc.encode_options(q)
+            if ids.alike:
+                raise QuestionTooLong(f"the question and its options are too long: the model reads {self.enc.max_option_tokens} "
+                                      f"tokens of them and cannot tell the options apart: {q.instructions[:80]!r}")
             if len(self._option_cache) < 10_000:
                 self._option_cache[key] = ids
         return ids
@@ -398,15 +409,17 @@ class DecisionEngine(BaseEngine):
         """One answer per question from the part of each text that fits in one pass."""
         state_ids = self.enc.encode_states([s for s, _ in parsed])
         seqs, spans = [], []
+        limit = self.enc.max_length - 3                      # one [CLS] and two [SEP]
         for r, (_, qs) in enumerate(parsed):
             for name, q in qs.items():
                 opts = self._options(q)
-                spans.append((r, name, q, len(seqs), len(opts)))
+                cut = ["state"] if max(map(len, opts)) + len(state_ids[r]) > limit else []
+                spans.append((r, name, q, len(seqs), len(opts), cut + ["question"] * opts.cut))
                 seqs += [self.enc.join(o, state_ids[r]) for o in opts]
         with self._lock:
             logits = self._logits(seqs)
         results: list[dict[str, dict[str, Any]]] = [{} for _ in parsed]
-        for r, name, q, start, n in spans:
+        for r, name, q, start, n, cut in spans:
             t = self.model.temperature.get(q.type, 1.0)
             lg = logits[start:start + n]
             c = self._calibration.get(name)
@@ -414,4 +427,6 @@ class DecisionEngine(BaseEngine):
                 lg = lg + torch.tensor(c[1], dtype=lg.dtype)
             probs = torch.softmax(lg / t, dim=-1).tolist()
             results[r][name] = answer_from_probs(q, probs)
+            if cut:
+                results[r][name]["truncated"] = cut
         return results

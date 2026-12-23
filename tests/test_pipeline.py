@@ -82,7 +82,7 @@ def _labeled(example, n=40):
     rows = []
     for i in range(n):
         ex = example.model_copy(deep=True)
-        ex.id = f"ex{i}"
+        ex.id, ex.state = f"ex{i}", f"{example.state} ({i})"
         gen = ex.labels["generator"]
         ex.labels["judge"] = dict(gen)
         d3 = dict(gen)
@@ -151,3 +151,16 @@ def test_adhoc_questions_parse_and_clean():
     qs = to_questions(out)
     assert set(qs) == {"adhoc_1", "adhoc_2"} and qs["adhoc_1"].type == "noul"
     assert list(qs["adhoc_2"].criteria) == ["e_posta", "telefon"]
+
+
+def test_gold_candidates_are_never_training_messages(tmp_path, example):
+    from pusula.jsonl import write_examples
+
+    write_examples(tmp_path / "labeled.jsonl", _labeled(example, 200))
+    dataset.build(str(tmp_path / "labeled.jsonl"), str(tmp_path / "final"), val=0.2, test=0.3)
+    trained = {ex.state for s in ("train", "val") for ex in read_examples(tmp_path / "final" / f"{s}.jsonl")}
+    contested = {ex.state for ex in read_examples(tmp_path / "final" / "contested.jsonl")}
+    assert contested & trained                                       # the trap: a contested message that is also trained on
+    gold.export(str(tmp_path / "final"), 40, str(tmp_path / "gold"))
+    states = [ex.state for ex in read_examples(tmp_path / "gold" / "candidates.jsonl")]
+    assert len(states) == len(set(states)) == 40 and not trained & set(states) and contested & set(states)

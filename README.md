@@ -320,6 +320,13 @@ that of `/v1/systemone`, and the part size may be set with `window_chars`. For `
 should be listed first (as `guvenli` is in `guvenlik`). Texts of up to 200,000 characters are accepted
 (`PUSULA_MAX_SCAN_CHARS`).
 
+Pusula Nano reads 1,024 tokens at a time (about 2,500 characters of Turkish text together with a question), and at most
+160 tokens of a question with each of its options. On every path other than `/v1/scan`, only the beginning of a longer
+text is read. An answer given without reading everything carries a `truncated` field: `"state"` in it means that the end
+of the text was not read, and `"question"` that the end of the question with its longest option was not read. For a text
+marked in this way, `/v1/scan` is recommended. A question whose options can no longer be told apart after the cut is
+rejected with HTTP 422. The field is absent when everything was read.
+
 ## Built-in taxonomy and routing
 
 > The 20 templates and routing through an institution's own list, as described in this section, are introduced in

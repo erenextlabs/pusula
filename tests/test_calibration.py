@@ -84,3 +84,50 @@ def test_nano_engine_leaves_custom_questions_alone(tiny_engine):
     eng = DecisionEngine(tiny_engine.model, tiny_engine.enc.tok, max_length=128, device=torch.device("cpu"),
                          calibration=calib)
     assert _nano_answer(eng, custom) == _nano_answer(tiny_engine, custom)
+
+
+def _pred_rows(question, n=20):
+    from pusula.schema import question_digest, stable_id
+
+    return [{"id": f"m{i}", "name": "eksik_bilgi", "question": question_digest(question), "text": stable_id(f"mesaj {i}"),
+             "probs": [0.6, 0.4], "label": 1} for i in range(n)]
+
+
+def _fit(tmp_path, rows):
+    import json
+
+    from pusula.calibrate import fit
+
+    (tmp_path / "p.jsonl").write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
+    return fit(str(tmp_path / "p.jsonl"), str(tmp_path / "c.json"), ["eksik_bilgi"])
+
+
+def test_fit_uses_only_rows_of_the_current_question_and_records_its_messages(tmp_path):
+    from pusula.calibrate import fitted_on
+
+    q = load_taxonomy().universal["eksik_bilgi"]
+    old = Question(type="noul", instructions="Eski metin?")
+    calib = _fit(tmp_path, _pred_rows(q) + [{**r, "text": "baska", "label": 0} for r in _pred_rows(old)])
+    assert calib["questions"]["eksik_bilgi"]["fit_n"] == 20 and calib["questions"]["eksik_bilgi"]["fit_acc_after"] == 1.0
+    assert fitted_on(calib, ["Mesaj  3", "yeni mesaj"]) == 1 and fitted_on(None, ["mesaj 3"]) == 0
+    assert _fit(tmp_path, _pred_rows(old))["questions"] == {}
+
+
+def test_predictions_without_a_question_fingerprint_are_refused(tmp_path):
+    import pytest
+
+    rows = [{k: v for k, v in r.items() if k != "question"} for r in _pred_rows(load_taxonomy().universal["eksik_bilgi"])]
+    with pytest.raises(ValueError, match="fingerprint"):
+        _fit(tmp_path, rows)
+
+
+def test_a_report_says_when_its_messages_were_used_for_calibration(tiny_engine, example):
+    from pusula.evaluate import evaluate_file, to_markdown
+    from pusula.schema import stable_id
+
+    ex = example.model_copy(deep=True)
+    ex.labels["gold"] = {"eksik_bilgi": "false"}
+    assert "calibration_overlap" not in evaluate_file(tiny_engine, [ex])
+    tiny_engine.calibration = {"questions": {}, "fit_texts": [stable_id(ex.state)]}
+    report = evaluate_file(tiny_engine, [ex])
+    assert report["calibration_overlap"] == 1 and "bağımsız bir ölçüm değildir" in to_markdown({"files": {"gold": report}})

@@ -6,7 +6,7 @@
         --labels runs/full/gold/labels.json --out runs/full/gold/gold.jsonl
 
 Candidates mix a domain-stratified sample of the test split with contested examples (where the
-generator, judge and d3 disagreed). The annotator (a strong model from a different family than the
+generator, judge and d3 disagreed); a message of the train or val split is never a candidate. The annotator (a strong model from a different family than the
 generator and teacher, or a person) sees only the blind file and answers the taxonomy's routing
 questions, the universal questions and each example's extra questions.
 
@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .jsonl import read_examples, write_examples
 from .llm import console
-from .schema import Example, Question
+from .schema import Example, Question, stable_id
 from .taxonomy import Q_DOMAIN, Q_INTENT, Q_SUBDOMAIN, ROUTING_QUESTIONS, load_taxonomy
 
 GOLD = "gold"
@@ -65,11 +65,16 @@ def export(final_dir: str, n: int, out_dir: str, contested_share: float = 0.3, s
     final = Path(final_dir)
     test = read_examples(final / "test.jsonl")
     contested = read_examples(final / "contested.jsonl") if (final / "contested.jsonl").exists() else []
-    test_ids = {ex.id for ex in test}
-    contested = [ex for ex in contested if ex.id not in test_ids]
+    # a contested example is also in train or val when some of its questions were agreed on
+    trained = {key for split in ("train", "val") if (final / f"{split}.jsonl").exists()
+               for ex in read_examples(final / f"{split}.jsonl") for key in (ex.id, stable_id(ex.state))}
+    test = [ex for ex in test if trained.isdisjoint((ex.id, stable_id(ex.state)))]
+    contested = [ex for ex in contested if trained.isdisjoint((ex.id, stable_id(ex.state)))]
     n_cont = min(int(n * contested_share), len(contested))
     rng.shuffle(contested)
-    chosen = _stratified(test, n - n_cont, rng) + contested[:n_cont]
+    chosen = contested[:n_cont]
+    ids = {ex.id for ex in chosen}
+    chosen = _stratified([ex for ex in test if ex.id not in ids], n - n_cont, rng) + chosen
     rng.shuffle(chosen)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)

@@ -1,7 +1,18 @@
 import json
 import re
 
-from pusula.anonymize import Anonymizer, fake_tckn, luhn_ok, main, needs_review, tckn_ok
+from pusula.anonymize import (
+    CLOSE,
+    OPEN,
+    Anonymizer,
+    fake_tckn,
+    luhn_ok,
+    main,
+    needs_review,
+    ordinary_words,
+    tckn_ok,
+    unmark,
+)
 
 
 def test_checksums():
@@ -47,3 +58,44 @@ def test_cli(tmp_path):
 def test_bey_hanim_keeps_preceding_word():
     out = Anonymizer(seed=2)("Ayrıca Mehmet Bey aradı.")
     assert out.startswith("Ayrıca ") and "Mehmet" not in out and out.endswith(" Bey aradı.")
+
+
+def test_dotted_phone_and_card_are_replaced():
+    a = Anonymizer(seed=3)
+    out = a("Numaram 0532.123.45.67, kart 4111.1111.1111.1111, ev 0212.345.67.89.")
+    assert not any(s in out for s in ("123.45.67", "4111.1111", "345.67.89"))
+    assert a.counts["telefon"] == 2 and a.counts["kart"] == 1
+
+
+def test_review_lists_a_real_name_that_equals_a_fake_one():
+    a = Anonymizer(seed=1)
+    out = a("Adım Hasan Kara, paketi komşum Mehmet almış.")
+    assert "Hasan" not in out and "Mehmet" in out
+    assert out == unmark(a.marked) and needs_review(a.marked) == ["Mehmet"]
+    fake = f"{OPEN}Ayşe Kaya{CLOSE}"
+    assert needs_review(f"Kargoyu {fake} aldı.") == []
+    assert needs_review(f"Kargoyu Ayşe aldı, {fake}2 imzaladı.") == ["Ayşe"]
+    assert "Turgut" in needs_review(Anonymizer(1)(f"Paketi {OPEN}Turgut{CLOSE} almış."))     # typed by a user
+
+
+def test_a_number_next_to_a_card_does_not_hide_it():
+    for text in ("kart 4111 1111 1111 1111.2 kere çekildi", "2 kez 4111-1111-1111-1111 çekildi", "3.4111 1111 1111 1111 1 kart"):
+        a = Anonymizer(seed=4)
+        assert "1111" not in a(text) and a.counts["kart"] == 1, text
+
+
+def test_review_lists_names_at_a_sentence_start_and_in_capitals():
+    ordinary = ordinary_words(["Kargom gelmedi.", "benim kargom nerede, müdür Hasan arasın", "hasan kim?", "Hasan Hasan"])
+    assert "kargom" in ordinary and "hasan" not in ordinary
+    assert needs_review("Kargom yok. Hasan almış.", ordinary) == ["Hasan"]
+    assert needs_review("KARGOM YOK, TURGUT ALMIŞ", ordinary | {"yok", "almış"}) == ["TURGUT"]
+    assert needs_review("Mehmet almış.") == ["Mehmet"]
+
+
+def test_cli_lists_a_name_at_the_start_of_a_message(tmp_path):
+    inp = tmp_path / "raw.jsonl"
+    texts = ["Turgut paketi almış.", "Paketi almış.", "bana paketi verin"]
+    inp.write_text("".join(json.dumps({"text": t}, ensure_ascii=False) + "\n" for t in texts), encoding="utf-8")
+    main(["--inp", str(inp), "--out", str(tmp_path / "anon.jsonl"), "--review", str(tmp_path / "r.tsv")])
+    review = (tmp_path / "r.tsv").read_text(encoding="utf-8").splitlines()[1:]
+    assert [line.split("\t")[:2] for line in review] == [["1", "Turgut"]]

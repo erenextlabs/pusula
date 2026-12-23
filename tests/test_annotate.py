@@ -1,3 +1,7 @@
+import json
+
+import pytest
+
 from pusula.annotate import (
     Ledger,
     agreement,
@@ -76,7 +80,16 @@ def test_agreement_and_ledger(tmp_path):
     led = Ledger(tmp_path / "spend.jsonl", cap=1.0)
     led.add({"cost": 0.6})
     assert led.room() and not led.room(reserve=0.5)
-    assert Ledger(tmp_path / "spend.jsonl", cap=1.0).total == 0.6
+    other = Ledger(tmp_path / "spend.jsonl", cap=1.0)
+    assert other.total == 0.6
+    # two runs that share the file see each other's costs at once and never hold the same money
+    assert other.hold(lambda left: left * 0.75, {"id": "batch-hold"}) == pytest.approx(0.3)
+    assert led.hold(lambda left: left, {"id": "batch-hold"}) == pytest.approx(0.1)
+    assert not other.room() and other.total == pytest.approx(1.0)
+    with (tmp_path / "spend.jsonl").open("a", encoding="utf-8") as f:
+        f.write('{"cost": 5, "id"')                                      # a crash cut this line short
+    led.add({"cost": 0.25})
+    assert led.total == pytest.approx(1.25) == Ledger(tmp_path / "spend.jsonl", cap=1.0).total
 
 
 def test_check_questions_sizes():
@@ -102,3 +115,159 @@ def test_validate_extras_and_specs():
     s1, s2 = message_specs(50, seed=3), message_specs(50, seed=3)
     assert s1 == s2 and len({s["path"] for s in s1}) > 20
     assert _jaccard(_shingles("kargom gelmedi hala"), _shingles("kargom gelmedi hala")) == 1.0
+
+
+def _args(tmp_path, **kw):
+    from argparse import Namespace
+
+    return Namespace(**{"inp": str(tmp_path / "in.jsonl"), "a": str(tmp_path / "a.jsonl"), "b": str(tmp_path / "b.jsonl"),
+                        "out": str(tmp_path / "out.jsonl"), "ledger": str(tmp_path / "ledger.jsonl"), "cap": 10.0, "seed": 1,
+                        "model": "claude-opus-5-6", "effort": "high", "workers": 1, **kw})
+
+
+def _two_annotators(tmp_path, change, drop=(False, False)):
+    """One message labeled by two annotators; ``change`` holds the second one's other answers."""
+    from pusula.jsonl import write_examples
+
+    tax = load_taxonomy()
+    p = next(iter(tax.intent_paths()))
+    labels = {**p.as_labels(), **{n: q.option_keys()[0] for n, q in tax.universal.items()}}
+    write_examples(tmp_path / "in.jsonl", [Example(id="m1", state="Kartım kayıp.", questions={})])
+    for side, lab, d in (("a", labels, drop[0]), ("b", {**labels, **change}, drop[1])):
+        (tmp_path / f"{side}.jsonl").write_text(json.dumps({"id": "m1", "labels": lab, "errors": [], "drop": d}) + "\n",
+                                                encoding="utf-8")
+    return labels
+
+
+def _adjudicate(tmp_path, monkeypatch, replies):
+    """Runs the adjudicator with these replies; returns its row and the prompts it was sent."""
+    from pusula import annotate
+
+    prompts = []
+
+    def call(client, params):
+        prompts.append(params["messages"][0]["content"])
+        return json.dumps(replies[min(len(prompts), len(replies)) - 1]), {"output_tokens": 10}, "end_turn"
+
+    monkeypatch.setattr(annotate, "make_client", lambda: None)
+    monkeypatch.setattr(annotate, "_call", call)
+    annotate.adjudicate(_args(tmp_path))
+    return json.loads((tmp_path / "out.jsonl").read_text(encoding="utf-8")), prompts
+
+
+def test_a_question_the_adjudicator_skips_is_asked_again(tmp_path, monkeypatch):
+    q = load_taxonomy().universal["guvenlik"].option_keys()
+    _two_annotators(tmp_path, {"guvenlik": q[1]})
+    row, prompts = _adjudicate(tmp_path, monkeypatch, [{"note": ""}, {"guvenlik": q[2]}])
+    assert len(prompts) == 2 and row["labels"]["guvenlik"] == q[2] and row["errors"] == []
+
+
+def test_a_question_that_stays_unanswered_never_gets_the_first_annotators_answer(tmp_path, monkeypatch):
+    _two_annotators(tmp_path, {"guvenlik": load_taxonomy().universal["guvenlik"].option_keys()[1]})
+    row, prompts = _adjudicate(tmp_path, monkeypatch, [{"note": ""}])
+    assert len(prompts) == 3 and "guvenlik" not in row["labels"] and row["errors"] == ["guvenlik=None"]
+
+
+def test_drop_by_both_is_final_and_drop_by_one_goes_to_the_adjudicator(tmp_path, monkeypatch):
+    change = {"guvenlik": load_taxonomy().universal["guvenlik"].option_keys()[1]}
+    _two_annotators(tmp_path, change, drop=(True, True))
+    row, prompts = _adjudicate(tmp_path, monkeypatch, [{}])
+    assert row["drop"] is True and prompts == []
+    (tmp_path / "out.jsonl").unlink()
+    _two_annotators(tmp_path, {}, drop=(False, True))
+    row, prompts = _adjudicate(tmp_path, monkeypatch, [{"note": ""}, {"drop": True}])
+    assert len(prompts) == 2 and "- drop:" in prompts[0] and row["drop"] is True and row["errors"] == []
+
+
+class _Batches:
+    """Stand-in for client.messages.batches: every request succeeds and uses ``output`` tokens."""
+
+    def __init__(self, reply, output):
+        self.sent, self.reply, self.output, self.error = [], reply, output, None
+
+    def create(self, requests):
+        from types import SimpleNamespace
+
+        if self.error:
+            raise self.error
+        self.sent.append([r["custom_id"] for r in requests])
+        return SimpleNamespace(id=f"b{len(self.sent)}")
+
+    def retrieve(self, batch_id):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(processing_status="ended")
+
+    def results(self, batch_id):
+        from types import SimpleNamespace as S
+
+        for i in self.sent[int(batch_id[1:]) - 1]:
+            msg = S(content=[S(type="text", text=self.reply)], usage=S(output_tokens=self.output))
+            yield S(custom_id=i, result=S(type="succeeded", message=msg))
+
+
+def _batch(tmp_path, monkeypatch, cap, output, n=5, error=None, batches=None):
+    from types import SimpleNamespace
+
+    from pusula import annotate
+
+    batches = batches or _Batches(json.dumps(_two_annotators(tmp_path, {})), output)
+    batches.error = error
+    client = SimpleNamespace(messages=SimpleNamespace(batches=batches))
+    client.with_options = lambda max_retries: client
+    monkeypatch.setattr(annotate, "make_client", lambda: client)
+    jobs = [(Example(id=f"m{i}", state="Kartım kayıp.", questions={}), "Mesaj") for i in range(n)]
+    ledger = annotate.Ledger(tmp_path / "ledger.jsonl", cap)
+    done = annotate.run_batch(jobs, "claude-opus-5-6", "Kurallar", str(tmp_path / "out.jsonl"), ledger, "high", "label", poll=0)
+    return batches.sent, done, annotate.Ledger(tmp_path / "ledger.jsonl", cap).total
+
+
+def test_a_batch_never_costs_more_than_the_cap(tmp_path, monkeypatch):
+    # one request costs at most 16,000 output tokens at half price: 0.16 USD and a little input
+    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.9, output=16000)
+    assert sent == [["m0", "m1"]] and done == 2 and 0.31 < total < 0.4      # 0.5 USD stays free for other requests
+
+
+def test_batches_go_on_while_the_real_cost_leaves_room(tmp_path, monkeypatch):
+    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.9, output=1000)
+    assert [i for b in sent for i in b] == [f"m{i}" for i in range(5)] and len(sent) > 1 and done == 5
+    assert abs(total - 5 * 0.01) < 1e-6                                  # the held amounts are released
+    assert not (tmp_path / "out.jsonl.batch").exists()
+
+
+def test_nothing_is_sent_when_the_cap_is_reached(tmp_path, monkeypatch):
+    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.6, output=1000)
+    assert sent == [] and done == 0 and total == 0
+
+
+def test_a_cut_batch_is_charged_once_and_in_full(tmp_path, monkeypatch):
+    from pusula import annotate
+
+    cost_of_one = 0.01
+    batches = _Batches(json.dumps(_two_annotators(tmp_path, {})), 1000)
+    batches.sent = [["m0", "m1", "x9"]]                                  # x9: a message of another sample
+    state, book = tmp_path / "out.jsonl.batch", tmp_path / "ledger.jsonl"
+    state.write_text(json.dumps({"id": "b1", "held": 0.3, "model": "claude-opus-5-6"}))
+    ledger = annotate.Ledger(book, 0.6)
+    ledger.add({"id": "batch-hold", "cost": 0.3})
+    ledger.add({"id": "m0", "cost": cost_of_one, "batch": "b1"})         # the run was cut after this charge
+    sent, done, total = _batch(tmp_path, monkeypatch, cap=0.6, output=1000, n=2, batches=batches)
+    assert done == 2 and len(sent) == 1 and total == pytest.approx(3 * cost_of_one)
+    state.write_text(json.dumps({"id": "b1", "held": 0.3, "model": "claude-opus-5-6"}))      # cut before the unlink
+    assert _batch(tmp_path, monkeypatch, cap=0.6, output=1000, n=0, batches=batches)[2] == pytest.approx(total)
+    assert not state.exists()
+
+
+def test_the_held_amount_goes_back_only_when_the_batch_was_refused(tmp_path, monkeypatch):
+    refused = type("BadRequestError", (Exception,), {"status_code": 400})()
+    for error, held in ((refused, False), (TimeoutError(), True)):
+        with pytest.raises(type(error)):
+            _batch(tmp_path, monkeypatch, cap=0.9, output=1000, error=error)
+        total = sum(json.loads(x)["cost"] for x in (tmp_path / "ledger.jsonl").read_text().splitlines())
+        assert (total > 0.1) is held and total < 0.4
+
+
+def test_an_unclear_drop_is_neither_true_nor_false():
+    from pusula.annotate import _drop
+
+    assert [_drop({"drop": v}) for v in (True, "false", None, "belki")] == [True, False, False, None]

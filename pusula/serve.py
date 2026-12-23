@@ -29,10 +29,11 @@ from typing import Any, Optional, Union
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from . import __version__
-from .schema import Question
+from .schema import Question, QuestionTooLong
 from .taxonomy import load_taxonomy, topic_questions, universal_subset
 
 MAX_STATE_CHARS = int(os.getenv("PUSULA_MAX_STATE_CHARS", "60000"))
@@ -117,6 +118,12 @@ def create_app(engine: Any = None, model_dir: Optional[str] = None, api_key: Opt
     if origins:
         app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["GET", "POST"],
                            allow_headers=["*"])
+
+    @app.exception_handler(QuestionTooLong)
+    def question_too_long(_, error: QuestionTooLong):
+        return JSONResponse(status_code=422, content={
+            "detail": "Soru ve seçenekleri model için çok uzun: model seçenekleri birbirinden ayıramıyor. "
+                      f"Soruyu ya da seçenek açıklamalarını kısaltın. ({error})"})
 
     def get_engine():
         if state["engine"] is None:

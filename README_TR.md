@@ -319,6 +319,12 @@ güçlü bulgunun çıktığı parçanın cevabı, `part` alanındaki parça num
 verilmelidir (`guvenlik` sorusundaki `guvenli` gibi). En fazla 200.000 karakterlik metinler kabul edilir
 (`PUSULA_MAX_SCAN_CHARS`).
 
+Pusula Nano bir seferde 1.024 token (soruyla birlikte yaklaşık 2.500 karakterlik Türkçe metin), bir sorunun her
+seçeneğiyle birlikte ise en çok 160 token okur. `/v1/scan` dışındaki yollarda daha uzun metnin yalnız baş tarafı okunur.
+Her şey okunmadan verilen cevapta `truncated` alanı bulunur: `"state"` metnin sonunun, `"question"` ise sorunun en uzun
+seçeneğiyle birlikte sonunun okunmadığını bildirir. Böyle işaretlenen metinler için `/v1/scan` önerilir. Kesildikten
+sonra seçenekleri birbirinden ayırt edilemeyen soru HTTP 422 ile reddedilir. Her şey okunduğunda bu alan yer almaz.
+
 ## Hazır taksonomi ve yönlendirme
 
 > Bu bölümde anlatılan 20 şablon ve kurumun kendi listesiyle yönlendirme v2.0 ile gelmiştir. v1.0 ve önceki modeller, önceki altı evrensel soruyla eğitilmiştir.

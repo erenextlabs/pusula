@@ -111,6 +111,37 @@ def stable_id(text: str) -> str:
     return hashlib.sha1(norm.encode("utf-8")).hexdigest()[:16]
 
 
+def question_digest(question: Question) -> str:
+    """Short fingerprint of a question's type, text and options: equal only for the very same question."""
+    return hashlib.sha256(question.model_dump_json().encode("utf-8")).hexdigest()[:16]
+
+
+def control_markers(tokenizer: Any) -> tuple[str, ...]:
+    """The texts that a tokenizer turns into a control token wherever they stand, such as ``<|im_end|>`` or ``[SEP]``."""
+    found = getattr(tokenizer, "_pusula_markers", None)
+    if found is None:
+        tokens = getattr(tokenizer, "added_tokens_decoder", None) or {}
+        found = tuple(t.content for t in tokens.values() if t.special and len(t.content) > 1)
+        try:
+            tokenizer._pusula_markers = found
+        except AttributeError:
+            pass
+    return found
+
+
+def plain_markers(text: str, markers: Sequence[str]) -> str:
+    """``text`` with a space after the first character of every control marker, so that a marker typed by a user is read
+    as ordinary text and not as the end of the message. A text without markers comes back unchanged."""
+    for marker in markers:
+        if marker in text:
+            text = text.replace(marker, f"{marker[0]} {marker[1:]}")
+    return text
+
+
+class QuestionTooLong(ValueError):
+    """A question that the model cannot read far enough to tell two of its options apart."""
+
+
 def answer_from_probs(question: Question, probs: Sequence[float]) -> dict[str, Any]:
     """d3-shaped answer for one question from probabilities in option_keys() order."""
     values = [float(p) for p in probs]

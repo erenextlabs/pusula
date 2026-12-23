@@ -10,7 +10,8 @@ Everything runs on this machine; nothing is sent anywhere.
 Detected: e-mail, phone, T.C. kimlik no, IBAN, card number (Luhn), licence plate, URL, @handle, long digit runs
 (order/customer/student numbers) and names after a cue word ("adım", "ben", "Sayın", "... Bey/Hanım"). Names elsewhere
 and street addresses cannot be found reliably by rules: every line where capitalized words remain is written to the
-review file for a person to check before the data leaves this machine.
+review file for a person to check before the data leaves this machine. A fake name is left out only where this module
+put it. The first word of a sentence and a word in capitals are listed unless the file mostly writes them in lower case.
 """
 from __future__ import annotations
 
@@ -18,7 +19,9 @@ import argparse
 import json
 import random
 import re
+from collections import Counter
 from pathlib import Path
+from typing import AbstractSet, Iterable, Optional
 
 FIRST = ["Ayşe", "Mehmet", "Zeynep", "Mustafa", "Elif", "Ahmet", "Fatma", "Emre", "Selin", "Burak", "Deniz", "Can"]
 LAST = ["Yılmaz", "Kaya", "Demir", "Şahin", "Çelik", "Yıldız", "Aydın", "Öztürk", "Arslan", "Doğan", "Kılıç", "Koç"]
@@ -26,9 +29,9 @@ LAST = ["Yılmaz", "Kaya", "Demir", "Şahin", "Çelik", "Yıldız", "Aydın", "�
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
 URL = re.compile(r"\bhttps?://\S+|\bwww\.\S+", re.I)
 IBAN = re.compile(r"\bTR\s?\d{2}(?:\s?\d{4}){5}\s?\d{2}\b", re.I)
-CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
-PHONE = re.compile(r"(?<!\d)(?:\+?90[\s-]?)?\(?0?5\d{2}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)"
-                   r"|(?<!\d)(?:\+?90[\s-]?)?\(?0?[234]\d{2}\)?[\s-]?\d{3}[\s-]?\d{2}[\s-]?\d{2}(?!\d)")
+CARD = re.compile(r"\b(?:\d[ .-]?){13,19}\b")
+PHONE = re.compile(r"(?<!\d)(?:\+?90[\s.-]?)?\(?0?5\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)"
+                   r"|(?<!\d)(?:\+?90[\s.-]?)?\(?0?[234]\d{2}\)?[\s.-]?\d{3}[\s.-]?\d{2}[\s.-]?\d{2}(?!\d)")
 TCKN = re.compile(r"(?<!\d)[1-9]\d{10}(?!\d)")
 PLATE = re.compile(r"\b(0[1-9]|[1-7]\d|8[01])\s?[A-ZÇĞİÖŞÜ]{1,3}\s?\d{2,4}\b")
 HANDLE = re.compile(r"(?<![\w@])@[A-Za-z0-9_.]{2,30}\b")
@@ -68,10 +71,32 @@ def fake_tckn(rng: random.Random) -> str:
             return s
 
 
+# Private-use characters around a value that replaced personal data: the review skips exactly these places.
+OPEN, CLOSE = "\ue000", "\ue001"
+INSERTED = re.compile(f"{OPEN}[^{CLOSE}]*{CLOSE}")
+
+
+def unmark(text: str) -> str:
+    return text.replace(OPEN, "").replace(CLOSE, "")
+
+
+def card_span(raw: str) -> Optional[tuple[int, int]]:
+    """The longest run of whole digit groups that is a valid card number: a number written next to the card is not
+    part of it."""
+    groups = [m.span() for m in re.finditer(r"\d+", raw)]
+    runs = [(s, e) for i, (s, _) in enumerate(groups) for _, e in groups[i:]
+            if 13 <= len(d := re.sub(r"\D", "", raw[s:e])) <= 19 and luhn_ok(d)]
+    return max(runs, key=lambda r: r[1] - r[0], default=None)
+
+
 class Anonymizer:
+    """Calling it returns the text with fake values; ``marked`` is the same text with the fake names between OPEN and
+    CLOSE, for needs_review."""
+
     def __init__(self, seed: int = 0):
         self.rng = random.Random(seed)
         self.counts: dict[str, int] = {}
+        self.marked = ""
 
     def _count(self, kind: str) -> None:
         self.counts[kind] = self.counts.get(kind, 0) + 1
@@ -82,6 +107,7 @@ class Anonymizer:
 
     def __call__(self, text: str) -> str:
         r = self.rng
+        text = unmark(text)
 
         def sub(pattern, kind, make, check=None):
             nonlocal text
@@ -97,7 +123,14 @@ class Anonymizer:
         sub(EMAIL, "eposta", lambda m: f"{self._name(False).lower()}{r.randint(10, 99)}@ornek.com.tr")
         sub(URL, "url", lambda m: "https://ornek.com.tr/sayfa")
         sub(IBAN, "iban", lambda m: "TR" + "".join(str(r.randint(0, 9)) for _ in range(24)))
-        sub(CARD, "kart", lambda m: "4" + "".join(str(r.randint(0, 9)) for _ in range(15)), luhn_ok)
+
+        def card(m):
+            raw = m.group(0)
+            if not (span := card_span(raw)):
+                return raw
+            self._count("kart")
+            return raw[:span[0]] + "4" + "".join(str(r.randint(0, 9)) for _ in range(15)) + raw[span[1]:]
+        text = CARD.sub(card, text)
         sub(TCKN, "tckn", lambda m: fake_tckn(r), tckn_ok)
         sub(PHONE, "telefon", lambda m: f"05{r.randint(30, 59)} {r.randint(100, 999)} {r.randint(10, 99)} {r.randint(10, 99)}")
         sub(PLATE, "plaka", lambda m: f"{r.randint(1, 81):02d} {''.join(r.choice('ABCDEFGHJKLMNPRSTUVYZ') for _ in range(2))} {r.randint(100, 999)}")
@@ -107,16 +140,53 @@ class Anonymizer:
         def name_repl(m):
             self._count("isim")
             name = next(g for g in m.groups() if g)
-            return m.group(0).replace(name, self._name(" " in name))
-        text = NAME_CUE.sub(name_repl, text)
-        return text
+            return m.group(0).replace(name, OPEN + self._name(" " in name) + CLOSE)
+        self.marked = NAME_CUE.sub(name_repl, text)
+        return unmark(self.marked)
 
 
-def needs_review(text: str) -> list[str]:
-    """Capitalized words that are not at a sentence start: possible names, places or companies a person should check."""
-    words = re.findall(r"(?<![.!?\n]\s)(?<!^)\b[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,}\b", text)
-    known = set(FIRST) | set(LAST)
-    return sorted({w for w in words if w not in known})
+CAPITALIZED = re.compile(r"\b(?:[A-ZÇĞİÖŞÜ][a-zçğıöşü]{2,}|[A-ZÇĞİÖŞÜ]{3,})\b")
+SENTENCE_START = re.compile(r"(?:^|[.!?\n]\s)$")
+
+
+def tr_lower(s: str) -> str:
+    return s.replace("İ", "i").replace("I", "ı").casefold()
+
+
+COMMON_NAMES = {tr_lower(w) for w in FIRST + LAST}
+
+
+def _capitalized(text: str) -> Iterable[tuple[str, bool]]:
+    """Every capitalized word of a text, and whether only its place or an all-capitals style may explain the capital."""
+    for m in CAPITALIZED.finditer(text):
+        word = m.group(0)
+        yield word, word.isupper() or bool(SENTENCE_START.search(text[max(0, m.start() - 2):m.start()]))
+
+
+def ordinary_words(texts: Iterable[str]) -> set[str]:
+    """Lower-cased words that these texts write in lower case more often than with a capital inside a sentence: a word
+    of the language ("kargom") and not a name, which people mostly capitalize."""
+    lower: Counter[str] = Counter()
+    capital: Counter[str] = Counter()
+    for text in texts:
+        lower.update(w for w in re.findall(r"[^\W\d_]{3,}", text) if w == tr_lower(w))
+        capital.update(tr_lower(w) for w, styled in _capitalized(text) if not styled)
+    return {w for w, n in lower.items() if n > capital[w]}
+
+
+def needs_review(text: str, ordinary: Optional[AbstractSet[str]] = None) -> list[str]:
+    """Capitalized words that may be names, places or companies and that a person should check.
+
+    A value between OPEN and CLOSE was put in by this module and is skipped; a real name that equals a fake one is
+    listed. The first word of a sentence and a word in capitals are listed when they are a common name or are missing
+    from ``ordinary`` (see ``ordinary_words``); without ``ordinary``, only common names are."""
+    found = set()
+    for word, styled in _capitalized(INSERTED.sub(",", text)):
+        key = tr_lower(word)
+        if styled and key not in COMMON_NAMES and (ordinary is None or key in ordinary):
+            continue
+        found.add(word)
+    return sorted(found)
 
 
 def main(argv=None) -> None:
@@ -128,6 +198,8 @@ def main(argv=None) -> None:
     p.add_argument("--seed", type=int, default=0)
     a = p.parse_args(argv)
     anon = Anonymizer(a.seed)
+    with open(a.inp, encoding="utf-8") as f:
+        ordinary = ordinary_words(json.loads(line)[a.text_field] for line in f if line.strip())
     n = flagged = 0
     with open(a.out, "w", encoding="utf-8") as out, open(a.review, "w", encoding="utf-8") as rev:
         rev.write("satir\tkontrol_edilecek_kelimeler\tmetin\n")
@@ -138,7 +210,7 @@ def main(argv=None) -> None:
             row[a.text_field] = anon(row[a.text_field])
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
             n += 1
-            words = needs_review(row[a.text_field])
+            words = needs_review(anon.marked, ordinary)
             if words:
                 flagged += 1
                 rev.write(f"{i}\t{', '.join(words)}\t{row[a.text_field][:300].replace(chr(9), ' ')}\n")

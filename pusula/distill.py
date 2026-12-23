@@ -18,17 +18,21 @@ from pathlib import Path
 from .jsonl import read_examples, write_examples
 from .llm import console
 from .schema import Example, Question, argmax_key
-from .taxonomy import Q_INTENT, load_taxonomy
+from .taxonomy import Q_DOMAIN, Q_INTENT, Q_SUBDOMAIN, load_taxonomy
 
 WIDE_QUESTION = "niyet_genis"
 
 
 def add_wide_intent(ex: Example, rng: random.Random, lo: int = 30, hi: int = 60) -> bool:
     """True intent among `lo..hi` options drawn from the whole taxonomy (shuffled)."""
-    true = ex.labels.get("final", {}).get(Q_INTENT)
-    if not true:
+    final = ex.labels.get("final", {})
+    true = final.get(Q_INTENT)
+    # the whole path: "geri_bildirim.sikayet" exists in 17 domains, each with its own description
+    true_desc = next((d for p, d in _intent_descriptions()
+                      if (p.domain, p.subdomain, p.intent) == (final.get(Q_DOMAIN), final.get(Q_SUBDOMAIN), true)), None)
+    if true_desc is None:
         return False
-    descs = {p.intent: d for p, d in _intent_descriptions()}
+    descs = {**{p.intent: d for p, d in _intent_descriptions()}, true: true_desc}
     others = [k for k in descs if k != true]
     keys = rng.sample(others, rng.randint(lo, hi) - 1) + [true]
     rng.shuffle(keys)

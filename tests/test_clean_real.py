@@ -1,9 +1,12 @@
 import csv
 import json
 import random
+import re
 import stat
 from collections import Counter
 from pathlib import Path
+
+import pytest
 
 from pusula.clean_real import (
     TAG_RE,
@@ -14,6 +17,7 @@ from pusula.clean_real import (
     is_meaningless,
     iter_rows,
     main,
+    masked_key,
     process_rows,
     replace_tags,
     stratified_eval_indices,
@@ -280,3 +284,59 @@ def test_exclude_drops_rows_seen_in_earlier_files(tmp_path: Path):
     assert report["dropped"] == {"onceki_veri": 2}
     train = [json.loads(l) for l in (out / "train.jsonl").read_text(encoding="utf-8").splitlines()]
     assert [r["state"] for r in train] == [rows[2]]
+
+
+def _clean(tmp_path: Path, name: str, rows: list[str], *extra: str, seed: str = "0") -> tuple[list[str], dict]:
+    inp = tmp_path / f"{name}.jsonl"
+    inp.write_text("".join(json.dumps({"metin": r}, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    out = tmp_path / name
+    main(["--inp", str(inp), "--text-field", "metin", "--out-dir", str(out), "--no-ner", "--seed", seed, *extra])
+    states = [json.loads(line)["state"] for f in ("train", "eval")
+              for line in (out / f"{f}.jsonl").read_text(encoding="utf-8").splitlines()]
+    return states, json.loads((out / "report.json").read_text(encoding="utf-8"))
+
+
+def test_exclude_recognizes_a_message_anonymized_with_other_fake_values(tmp_path: Path):
+    message = "Merhaba, adım Hasan Kara, 0532 123 45 67 numaralı hattım 98765432 siparişten beri çalışmıyor."
+    tagged = "<AD> adlı müşteriniz <TARIH> günü <TEL> numarasından aradı, dönüş yapılmadı."
+    old, _ = _clean(tmp_path, "eski", [message, tagged], "--eval-n", "0")
+    rows = ["Uygulamanız sürekli kapanıyor, lütfen düzeltin.", tagged, message]
+    again, _ = _clean(tmp_path, "yeniden", rows, "--eval-n", "0", seed="9")
+    assert not set(old) & set(again)                       # the fake values differ, the text alone does not match
+    new, report = _clean(tmp_path, "yeni", rows, "--eval-n", "0", "--exclude", str(tmp_path / "eski" / "train.jsonl"), seed="9")
+    assert new == rows[:1] and report["dropped"] == {"onceki_veri": 2}
+
+
+def test_exclude_file_without_messages_stops_the_run(tmp_path: Path):
+    _clean(tmp_path, "eski", ["Kargom üç gündür gelmedi."], "--eval-n", "0")
+    with pytest.raises(ValueError, match="no message"):
+        _clean(tmp_path, "yeni", ["Faturam yanlış geldi."], "--exclude", f"{tmp_path / 'eski' / 'train.jsonl'}:metin")
+
+
+def test_masked_key_ignores_personal_data_only():
+    a = masked_key("Ayşe Kaya'nın 0532 123 45 67 numaralı hattı 3 gündür kapalı")
+    assert a == masked_key("Mehmet Demir'in 0545 987 65 43 numaralı hattı 5 gündür kapalı".replace("'in", "'nın"))
+    assert a != masked_key("Ayşe Kaya'nın 0532 123 45 67 numaralı hattı 3 gündür açık")
+    assert masked_key("Ayşe Kaya 12345") == "" and masked_key("teşekkürler Ayşe Kaya") == ""
+    assert masked_key("Ayşe Kaya kargom gelmedi") == masked_key("<AD> kargom gelmedi") != ""
+    assert masked_key("kodum ABCDEF ama çalışmıyor") == masked_key("kodum <KOD> ama çalışmıyor") == masked_key("kodum A1B2C3 ama çalışmıyor")
+    assert all(re.search(r"\d", replace_tags("<KOD>", random.Random(s), Counter())[0]) for s in range(60))
+
+
+def test_a_near_copy_of_an_eval_message_never_stays_in_train(tmp_path: Path):
+    subjects = ["kargom", "faturam", "siparişim", "aboneliğim", "başvurum", "randevum", "poliçem", "kartım", "hesabım", "biletim"]
+    rows = [f"Merhaba, {s} hakkında iki haftadır hiçbir bilgi alamıyorum, lütfen {s} için bana dönün" for s in subjects]
+    states, report = _clean(tmp_path, "yakin", [r + end for r in rows for end in (".", " artık.")], "--eval-n", "4")
+    read = {f: [json.loads(line)["state"] for line in (tmp_path / "yakin" / f"{f}.jsonl").read_text(encoding="utf-8").splitlines()]
+            for f in ("train", "eval")}
+    base = {s.removesuffix(" artık.").removesuffix(".") for s in read["eval"]}
+    assert len(read["eval"]) == 4 and report["dropped"]["eval_benzeri"] >= 1
+    assert not base & {s.removesuffix(" artık.").removesuffix(".") for s in read["train"]}
+    assert len(states) + report["dropped"]["eval_benzeri"] == 20
+
+
+def test_review_file_skips_only_the_fake_values(tmp_path: Path):
+    _clean(tmp_path, "inceleme", ["Paketimi <AD> yerine <ADRES> adresindeki Turgut almış, geri istiyorum.",
+                                  "Lütfen paketimi gönderin."], "--eval-n", "0")
+    review = (tmp_path / "inceleme" / "review.tsv").read_text(encoding="utf-8").splitlines()[1:]
+    assert review[0].split("\t")[1] == "Turgut"

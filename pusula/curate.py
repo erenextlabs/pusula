@@ -1,7 +1,7 @@
 """TabiBERT-assisted curation of the Turkish training data before d3 fine-tuning.
 
 1. De-duplication: states whose character 4-gram vectors are near-identical (cosine >= --dup) are dropped,
-   keeping the first.
+   keeping the first; a train state that is this close to a val or test state is dropped too.
 2. Label-noise detection: the TabiBERT cross-encoder is trained on k-1 folds and scores the held-out
    fold; a label the model rejects with high confidence (label prob < --noise-label while its own top
    choice has prob > --noise-top) is removed from `labels.final` (recorded in `meta.noisy`).
@@ -22,8 +22,8 @@ from pathlib import Path
 from .jsonl import read_examples, write_examples
 from .llm import console
 from .model import BASE_MODEL
-from .schema import Example, Question
-from .taxonomy import Q_INTENT, load_taxonomy
+from .schema import Example, Question, control_markers, plain_markers
+from .taxonomy import Q_DOMAIN, Q_INTENT, Q_SUBDOMAIN, load_taxonomy
 
 HARD_QUESTION = "niyet_zor"
 
@@ -36,6 +36,8 @@ def embed(texts: list[str], model_name: str = BASE_MODEL, batch: int = 64, max_l
     device = "cuda" if torch.cuda.is_available() else "cpu"
     tok = AutoTokenizer.from_pretrained(model_name)
     model = AutoModel.from_pretrained(model_name).to(device).eval()
+    markers = control_markers(tok)
+    texts = [plain_markers(t, markers) for t in texts]
     out = []
     with torch.inference_mode(), torch.autocast(device, dtype=torch.bfloat16, enabled=device == "cuda"):
         for i in range(0, len(texts), batch):
@@ -59,7 +61,7 @@ def char_ngram_vectors(texts: list[str], n: int = 4, dim: int = 1 << 16):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     out = torch.zeros((len(texts), dim), dtype=torch.float32, device=device)
     for i, t in enumerate(texts):
-        t = "".join(c if c.isalnum() else " " for c in t.lower().translate(_FOLD))
+        t = "".join(c if c.isalnum() else " " for c in t.replace("İ", "i").lower().translate(_FOLD))
         t = " ".join(t.split())
         idx = [zlib.crc32(t[k:k + n].encode()) % dim for k in range(max(1, len(t) - n + 1))]
         out[i].index_add_(0, torch.tensor(idx, device=device), torch.ones(len(idx), device=device))
@@ -85,6 +87,20 @@ def dedup(examples: list[Example], vecs, threshold: float) -> list[int]:
     return keep
 
 
+def near_copies(texts: list[str], refs: list[str], threshold: float, batch: int = 512) -> list[bool]:
+    """Whether each text is >= ``threshold`` similar (character n-gram cosine) to one of ``refs``."""
+    if not refs:
+        return [False] * len(texts)
+    out: list[bool] = [False] * len(texts)
+    for r in range(0, len(refs), batch):
+        ref = char_ngram_vectors(refs[r:r + batch])
+        for i in range(0, len(texts), batch):
+            close = (char_ngram_vectors(texts[i:i + batch]) @ ref.T).max(dim=1).values >= threshold
+            for j, c in enumerate(close.tolist(), i):
+                out[j] = out[j] or c
+    return out
+
+
 def add_hard_question(examples: list[Example], emb, k: int = 5) -> int:
     """Adds `niyet_zor` (true intent + k most similar intents from other subdomains) where niyet is labeled."""
     tax = load_taxonomy()
@@ -97,9 +113,11 @@ def add_hard_question(examples: list[Example], emb, k: int = 5) -> int:
         true = ex.labels.get("final", {}).get(Q_INTENT)
         if not true:
             continue
-        sub = ex.labels["final"].get("alt_alan")
-        true_desc = next((descs[j] for j, p in enumerate(paths) if p.intent == true and p.subdomain == sub), None)
-        if true_desc is None:  # subdomain label contested or removed: the route is not certain, no hard question
+        domain, sub = ex.labels["final"].get(Q_DOMAIN), ex.labels["final"].get(Q_SUBDOMAIN)
+        # the whole path: "geri_bildirim.sikayet" exists in 17 domains, each with its own description
+        true_desc = next((descs[j] for j, p in enumerate(paths)
+                          if (p.domain, p.subdomain, p.intent) == (domain, sub, true)), None)
+        if true_desc is None:  # a route label contested or removed: the route is not certain, no hard question
             continue
         order = sims[i].argsort(descending=True).tolist()
         options = {}
@@ -168,12 +186,17 @@ def flag_noise(examples: list[Example], folds: int, label_thr: float, top_thr: f
 def curate(a) -> dict:
     data, out = Path(a.data), Path(a.out)
     report: dict = {}
+    held_out = [ex.state for split in ("val", "test") for ex in read_examples(data / f"{split}.jsonl")]
     for split in ("train", "val", "test"):
         examples = read_examples(data / f"{split}.jsonl")
         n0 = len(examples)
         emb = embed([ex.state for ex in examples])
         keep = (dedup(examples, char_ngram_vectors([ex.state for ex in examples]), a.dup)
                 if split == "train" else list(range(n0)))
+        deduped = len(keep)
+        if split == "train":
+            close = near_copies([examples[i].state for i in keep], held_out, a.dup)
+            keep = [i for i, c in zip(keep, close) if not c]
         examples = [examples[i] for i in keep]
         emb = emb[keep]
         flagged = 0
@@ -182,7 +205,7 @@ def curate(a) -> dict:
         hard = add_hard_question(examples, emb, a.hard_k)
         examples = [ex for ex in examples if ex.labels.get("final")]
         write_examples(out / f"{split}.jsonl", examples)
-        report[split] = {"in": n0, "after_dedup": len(keep), "noisy_labels_removed": flagged,
+        report[split] = {"in": n0, "after_dedup": deduped, "near_val_test": deduped - len(keep), "noisy_labels_removed": flagged,
                          "hard_questions": hard, "out": len(examples)}
         console.print(f"[green]{split}: {report[split]}[/green]")
     (out / "curate.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
