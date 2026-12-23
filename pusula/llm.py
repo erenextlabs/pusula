@@ -30,6 +30,9 @@ def make_client(base_url: str = DEFAULT_BASE_URL, timeout: float | None = None):
                        max_retries=int(os.getenv("LLM_SDK_RETRIES", "2")))
 
 
+MAX_DROPS = 8  # connection failures one request may survive
+
+
 async def chat_json(
     client,
     model: str,
@@ -55,14 +58,15 @@ async def chat_json(
 
     Connection failures (the server restarting, e.g. after a watchdog restart on a shared GPU) do not
     use up retries: the call waits for the server to come back (at most $LLM_SERVER_WAIT seconds, default 600, then
-    ServerUnavailable) and tries again. A request timeout does use up a retry: a hung server still answers /models.
+    ServerUnavailable) and tries again, at most MAX_DROPS times: a server that answers /models but keeps closing this
+    request would otherwise be asked forever. A request timeout does use up a retry: a hung server still answers /models.
     """
     from openai import APIConnectionError, APITimeoutError
 
     # Qwen3.x: answer directly; structured output and thinking do not mix. Other models pass their own
     # options (e.g. gpt-oss: {"reasoning_effort": "medium"}).
     body = extra_body if extra_body is not None else {"chat_template_kwargs": {"enable_thinking": False}}
-    attempt = 0
+    attempt = drops = 0
     while attempt < retries:
         temp, tp, extra = temperature, top_p, body
         if attempt and retry_sampling:
@@ -92,8 +96,13 @@ async def chat_json(
             if attempt == retries:
                 console.print(f"[yellow]LLM isteği zaman aşımı ({retries} deneme): {exc}[/yellow]")
                 return None
-        except APIConnectionError:
+        except APIConnectionError as exc:
+            drops += 1
+            if drops > MAX_DROPS:
+                console.print(f"[yellow]LLM isteği {drops} kez cevapsız kapandı, bırakıldı: {exc}[/yellow]")
+                return None
             await wait_for_server(str(client.base_url).rstrip("/"), float(os.getenv("LLM_SERVER_WAIT", "600")))
+            await asyncio.sleep(drops - 1)
         except Exception as exc:  # invalid JSON, truncation, server-side error
             attempt += 1
             if attempt == retries:

@@ -79,6 +79,39 @@ def test_timeout_uses_up_a_retry():
     assert client.calls == 3  # before: resent forever (a timeout is an APIConnectionError)
 
 
+class _Drops:
+    """A live server that closes the connection without a reply, `n` times, then answers."""
+
+    base_url = "http://x/v1"
+
+    def __init__(self, n):
+        self.n = n
+        self.calls = 0
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **kw):
+        import httpx
+        from openai import APIConnectionError
+
+        self.calls += 1
+        if self.calls <= self.n:
+            raise APIConnectionError(request=httpx.Request("POST", "http://x/v1/chat/completions"))
+        choice = SimpleNamespace(message=SimpleNamespace(content='{"a": "B"}'), finish_reason="stop")
+        return SimpleNamespace(choices=[choice], usage=None)
+
+
+def test_dropped_connections_are_bounded(monkeypatch):
+    from pusula.llm import MAX_DROPS
+
+    monkeypatch.setattr("pusula.llm.asyncio.sleep", _no_wait)
+    monkeypatch.setattr("pusula.llm.wait_for_server", _no_wait)
+    client = _Drops(MAX_DROPS)  # a restarting server: no retry is used up
+    assert asyncio.run(chat_json(client, "m", [], {"type": "object"}, retries=1)) == {"a": "B"}
+    client = _Drops(10**6)
+    assert asyncio.run(chat_json(client, "m", [], {"type": "object"})) is None
+    assert client.calls == MAX_DROPS + 1  # before: resent forever while /models answered
+
+
 def test_dead_server_stops_the_pool():
     import pytest
 
